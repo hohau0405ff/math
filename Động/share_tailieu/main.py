@@ -248,7 +248,7 @@ SEED_MESSAGES = [
         "sender_role": "Super Admin",
         "sender_avatar": "https://api.dicebear.com/7.x/bottts/svg?seed=AdminTrungHau",
         "text": "🎉 Chào mừng các bạn đến với Hệ Thống Trao Đổi & Chia Sẻ Tài Liệu EduShare! Mọi tài liệu gửi lên đây đều được sao lưu và lưu trữ tự động an toàn 60 ngày.",
-        "attachment_json": None
+        "attachment": None
     }
 ]
 
@@ -590,7 +590,7 @@ def init_db():
                     sender_role=m["sender_role"],
                     sender_avatar=m["sender_avatar"],
                     text=m["text"],
-                    attachment_json=m.get("attachment_json")
+                    attachment_json=m["attachment_json"]
                 ))
         db.commit()
 

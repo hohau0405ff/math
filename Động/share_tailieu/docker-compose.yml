@@ -46,6 +46,7 @@ services:
       - PORT=5500
       - REDIS_URL=redis://redis:6379/0
       - DATABASE_URL=mysql+pymysql://${MARIADB_USER:-edushare}:${MARIADB_PASSWORD:-EduShareDb2026!}@mariadb:3306/${MARIADB_DATABASE:-edushare}?charset=utf8mb4
+
     depends_on:
       redis:
         condition: service_started
