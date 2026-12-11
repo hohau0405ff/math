@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EduBoard</title>
+  <meta name="theme-color" content="#143728">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,680&family=Outfit:wght@400;500;640&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <section id="view-login" class="view">
+    <div class="login-board">
+      <canvas id="login-demo" aria-hidden="true"></canvas>
+      <p class="login-caption">Phấn, sơ đồ và bài giảng trên cùng một mặt bảng.</p>
+    </div>
+    <form id="login-form" class="login-panel">
+      <p class="brand">EduBoard</p>
+      <h1>Vào bảng học</h1>
+      <p class="lede">Dùng tài khoản EduShare. Mật khẩu không được lưu trên EduBoard.</p>
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" required>
+      <label for="password">Mật khẩu</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="form-error" hidden></p>
+      <button type="submit" class="primary">Vào bảng</button>
+      <p id="idp-note" class="fine"></p>
+    </form>
+  </section>
+
+  <section id="view-home" class="view" hidden>
+    <header class="topbar">
+      <div>
+        <p class="brand">EduBoard</p>
+        <h1>Bảng của tôi</h1>
+      </div>
+      <div class="top-actions">
+        <div id="home-user" class="user-chip"></div>
+        <button type="button" id="logout-home" class="ghost">Thoát</button>
+      </div>
+    </header>
+    <div class="home-tools">
+      <label class="search">
+        <span class="sr">Tìm bảng</span>
+        <input id="board-search" type="search" placeholder="Tìm theo tên bảng">
+      </label>
+      <button type="button" id="import-json" class="ghost">Nhập JSON</button>
+      <button type="button" id="create-board" class="primary">Bảng mới</button>
+      <input id="import-file" type="file" accept="application/json" hidden>
+    </div>
+    <div id="board-list" class="board-grid"></div>
+  </section>
+
+  <section id="view-board" class="view" hidden>
+    <header class="board-bar">
+      <button type="button" id="back-home" class="ghost">Bảng của tôi</button>
+      <input id="board-title" class="title-input" maxlength="255" aria-label="Tên bảng">
+      <p id="board-mode" class="mode-note" hidden></p>
+      <div id="presence" class="presence"></div>
+      <div class="theme-switch" role="group" aria-label="Mặt bảng">
+        <button type="button" data-theme="chalk_green" class="theme-swatch green" aria-label="Bảng phấn xanh"></button>
+        <button type="button" data-theme="chalk_black" class="theme-swatch black" aria-label="Bảng phấn đen"></button>
+        <button type="button" data-theme="paper_grid" class="theme-swatch grid" aria-label="Giấy kẻ ô"></button>
+        <button type="button" data-theme="paper_dots" class="theme-swatch dots" aria-label="Giấy chấm bi"></button>
+      </div>
+      <button type="button" id="clone-board" class="ghost" hidden>Lưu bản sao</button>
+      <button type="button" id="share-board" class="ghost">Chia sẻ</button>
+      <button type="button" id="export-png" class="ghost">PNG</button>
+      <button type="button" id="export-json" class="ghost">JSON</button>
+    </header>
+    <div id="stage">
+      <canvas id="board"></canvas>
+      <canvas id="fx"></canvas>
+      <div id="world">
+        <svg id="edges" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="nodes"></div>
+        <div id="widgets"></div>
+      </div>
+      <div id="cursors"></div>
+      <div id="geochalk-backdrop" class="geochalk-backdrop" hidden></div>
+      <aside id="vinacal-dock" class="vinacal-dock" aria-label="Máy tính VINACAL" hidden>
+        <header class="vinacal-head">
+          <strong>VINACAL 680EX</strong>
+          <button type="button" id="vinacal-close" class="vinacal-close" aria-label="Đóng máy tính">×</button>
+        </header>
+        <div id="vinacal-body" class="vinacal-body">
+          <iframe id="vinacal-frame" title="Máy tính VINACAL 680EX" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+        </div>
+      </aside>
+      <p id="hint">Kéo để viết. Giữ Space để kéo bảng, Ctrl và cuộn để phóng to.</p>
+      <form id="text-pop" class="text-pop" hidden>
+        <textarea id="text-input" rows="3" placeholder="Chữ hoặc công thức"></textarea>
+        <label class="check"><input id="text-latex" type="checkbox"> Công thức</label>
+        <label>Cỡ chữ <input id="text-size" type="range" min="16" max="96" value="32"></label>
+        <div class="pop-actions">
+          <button type="submit" class="primary">Đặt chữ</button>
+          <button type="button" id="text-cancel" class="ghost">Hủy</button>
+        </div>
+      </form>
+    </div>
+    <div id="tray">
+      <div class="tool-group" role="toolbar" aria-label="Công cụ">
+        <button type="button" data-tool="pan" aria-pressed="false" aria-label="Tay di chuyển (Space / V)" data-tip="Di chuyển (Space / V)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 11V6a1.5 1.5 0 0 0-3 0v4m0-5V3.5a1.5 1.5 0 0 0-3 0V10m0-5.5a1.5 1.5 0 0 0-3 0V11m0-3.5a1.5 1.5 0 0 0-3 0v7.5a6 6 0 0 0 12 0v-4a1.5 1.5 0 0 0-3 0"/></svg>
+        </button>
+        <span class="tray-sep" aria-hidden="true"></span>
+        <button type="button" data-tool="chalk" aria-pressed="true" aria-label="Phấn (C)" data-tip="Phấn (C)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19l4.5-1.2L19.4 6.9a2 2 0 0 0 0-2.8l-.5-.5a2 2 0 0 0-2.8 0L5.2 14.5 4 19z"/><path d="M14.5 5.5l4 4"/></svg>
+        </button>
+        <button type="button" data-tool="pen" aria-pressed="false" aria-label="Bút (P)" data-tip="Bút (P)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.6 7.6"/></svg>
+        </button>
+        <button type="button" data-tool="highlighter" aria-pressed="false" aria-label="Bút dạ quang (H)" data-tip="Bút dạ quang (H)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+        </button>
+        <span class="tray-sep" aria-hidden="true"></span>
+        <div class="shape-picker" id="shape-picker">
+          <button type="button" id="shape-trigger" class="shape-trigger" aria-haspopup="true" aria-expanded="false" aria-pressed="false" aria-label="Vẽ hình học" data-tip="Vẽ hình học (S)">
+            <svg id="shape-trigger-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12"/></svg>
+            <span class="shape-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="shape-menu" class="shape-menu" role="menu" aria-label="Danh sách hình học" hidden></div>
+        </div>
+        <button type="button" data-tool="text" aria-pressed="false" aria-label="Chữ và công thức (T)" data-tip="Chữ & công thức (T)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="5 7 5 5 19 5 19 7"/><line x1="12" y1="5" x2="12" y2="19"/><line x1="9" y1="19" x2="15" y2="19"/></svg>
+        </button>
+        <button type="button" data-tool="mindmap" aria-pressed="false" aria-label="Sơ đồ tư duy (M)" data-tip="Sơ đồ tư duy (M)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="9" width="6" height="6" rx="1.5"/><rect x="15" y="4" width="6" height="5" rx="1.5"/><rect x="15" y="15" width="6" height="5" rx="1.5"/><path d="M9 12h3m0-5.5V17.5M12 6.5h3M12 17.5h3"/></svg>
+        </button>
+        <span class="tray-sep" aria-hidden="true"></span>
+        <button type="button" data-tool="eraser" aria-pressed="false" aria-label="Bông lau (E)" data-tip="Bông lau (E)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20H7l-4-4a2.8 2.8 0 0 1 0-4l9.5-9.5a2.8 2.8 0 0 1 4 0l4 4a2.8 2.8 0 0 1 0 4L11 20"/><path d="M8.5 11.5l6 6"/></svg>
+        </button>
+        <button type="button" data-tool="object" aria-pressed="false" aria-label="Xóa cả nét (X)" data-tip="Xóa cả nét (X)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+        </button>
+      </div>
+
+      <div id="style-group" class="tray-group tray-style">
+        <div id="swatches" class="swatches" role="group" aria-label="Màu nét"></div>
+        <span class="tray-sep" aria-hidden="true"></span>
+        <label class="slider" id="size-wrap" title="Độ dày nét">
+          <span>Nét</span>
+          <input id="size-range" type="range" min="1" max="160" value="8">
+          <output id="size-value" class="range-val">8</output>
+        </label>
+        <label class="slider" id="opacity-wrap" title="Độ mờ">
+          <span>Mờ</span>
+          <input id="opacity-range" type="range" min="10" max="100" value="100">
+          <output id="opacity-value" class="range-val">100%</output>
+        </label>
+      </div>
+
+      <div class="tray-group tray-actions">
+        <button type="button" id="undo" aria-label="Hoàn tác (Ctrl+Z)" data-tip="Hoàn tác (Ctrl+Z)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+        </button>
+        <button type="button" id="redo" aria-label="Làm lại (Ctrl+Y)" data-tip="Làm lại (Ctrl+Y)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 14 20 9 15 4"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+        </button>
+        <span class="tray-sep" aria-hidden="true"></span>
+        <button type="button" id="add-image" class="tray-labeled" data-tip="Chèn ảnh / video">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+          <span>Ảnh</span>
+        </button>
+        <button type="button" id="add-embed" class="tray-labeled" data-tip="Nhúng web / YouTube">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+          <span>Nhúng</span>
+        </button>
+        <div class="tools-picker" id="tools-picker">
+          <button type="button" id="add-tools" class="tray-labeled" aria-haspopup="true" aria-expanded="false" data-tip="Thêm công cụ dạy học">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><path d="M17 13v8M13 17h8"/></svg>
+            <span>Công cụ</span>
+          </button>
+          <div id="tools-menu" class="tools-menu" role="menu" aria-label="Công cụ dạy học" hidden>
+            <button type="button" id="tool-vinacal" class="tools-item" role="menuitem">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><rect x="8" y="5" width="8" height="4" rx="1"/><path d="M8 12h2M12 12h2M16 12h0M8 15h2M12 15h2M16 15h0M8 18h2M12 18h2M16 18h0"/></svg>
+              <div>
+                <strong>Máy tính VINACAL</strong>
+                <small>Cố định bên phải, vừa thân máy</small>
+              </div>
+            </button>
+            <div class="tools-item-group">
+              <button type="button" data-geochalk="3d" class="tools-item" role="menuitem">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+                <div>
+                  <strong>GeoChalk (Hình học & Đồ thị)</strong>
+                  <small>Hiện bảng, bấm vào để mở công cụ</small>
+                </div>
+              </button>
+              <div class="geochalk-modes">
+                <button type="button" data-geochalk="3d">3D</button>
+                <button type="button" data-geochalk="geometry">Phẳng</button>
+                <button type="button" data-geochalk="graphing">Đồ thị</button>
+                <button type="button" data-geochalk="cas">CAS</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <button type="button" id="help-keys" aria-label="Phím tắt" data-tip="Phím tắt">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 5 0c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/></svg>
+        </button>
+      </div>
+
+      <div class="tray-group tray-zoom" role="group" aria-label="Thu phóng">
+        <button type="button" id="zoom-out" aria-label="Thu nhỏ" data-tip="Thu nhỏ">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="12" x2="18" y2="12"/></svg>
+        </button>
+        <button type="button" id="zoom-label" class="zoom-label" data-tip="Đặt lại 100% (Ctrl+0)">100%</button>
+        <button type="button" id="zoom-in" aria-label="Phóng to" data-tip="Phóng to">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="6" x2="12" y2="18"/><line x1="6" y1="12" x2="18" y2="12"/></svg>
+        </button>
+      </div>
+      <input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm" multiple hidden>
+    </div>
+  </section>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div id="modal-actions" class="pop-actions"></div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/config.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

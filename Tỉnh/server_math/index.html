@@ -47,6 +47,8 @@
       --color-hinhhoc: #00cec9;
       --color-geo2d: #8b5cf6;
       --color-tailieu: #ef4444;
+      --color-eduai: #f97316;
+      --color-eduboard: #eab308;
 
       --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
       --shadow-md: 0 8px 24px -4px rgba(0, 0, 0, 0.35);
@@ -399,22 +401,87 @@
        TOOLS GRID & CARDS
        ========================================================== */
     .tools-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-      gap: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
     }
 
     .tool-card {
+      min-height: 0;
+      width: 100%;
+      min-height: 62px;
+      flex-direction: row;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 0.85rem;
+      padding: 0.65rem 1rem;
+      text-align: left;
+      cursor: pointer;
+      user-select: none;
       background: var(--bg-card);
       border: 1px solid var(--border-card);
-      border-radius: var(--radius-lg);
-      padding: 1.75rem;
+      border-radius: var(--radius-md);
       display: flex;
-      flex-direction: column;
       position: relative;
       transition: var(--transition-smooth);
       box-shadow: var(--shadow-sm);
       overflow: hidden;
+    }
+
+    .tool-card:focus-visible {
+      outline: 3px solid var(--card-accent, var(--primary));
+      outline-offset: 3px;
+    }
+
+    .tool-card > .card-top {
+      display: block;
+      margin: 0;
+      flex: 0 0 auto;
+    }
+
+    .tool-card > .card-top > div:first-child {
+      display: block;
+    }
+
+    .tool-card > .card-top > div:nth-child(2) {
+      display: none !important;
+    }
+
+    .tool-card > .card-desc,
+    .tool-card > .card-tags,
+    .tool-card > .card-actions {
+      display: none;
+    }
+
+    .tool-card > .card-title-group {
+      margin: 0;
+      min-width: 0;
+    }
+
+    .tool-card .card-icon-wrap {
+      width: 40px;
+      height: 40px;
+      margin: 0;
+      font-size: 1.05rem;
+      border-radius: var(--radius-sm);
+    }
+
+    .tool-card .card-title {
+      justify-content: flex-start;
+      font-size: 0.98rem;
+      line-height: 1.25;
+    }
+
+    .tool-card .card-subtitle {
+      display: none;
+    }
+
+    .tool-card:hover {
+      transform: translateX(4px);
+    }
+
+    .tool-card:hover .card-icon-wrap {
+      transform: scale(1.08);
     }
 
     .tool-card::before {
@@ -625,6 +692,18 @@
       --card-border: rgba(239, 68, 68, 0.28);
     }
 
+    .card-eduai {
+      --card-accent: #f97316;
+      --card-icon-bg: rgba(249, 115, 22, 0.14);
+      --card-border: rgba(249, 115, 22, 0.28);
+    }
+
+    .card-eduboard {
+      --card-accent: #eab308;
+      --card-icon-bg: rgba(234, 179, 8, 0.14);
+      --card-border: rgba(234, 179, 8, 0.28);
+    }
+
     /* ==========================================================
        FOOTER
        ========================================================== */
@@ -714,7 +793,14 @@
         font-size: 1.85rem;
       }
       .tools-grid {
-        grid-template-columns: 1fr;
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
+      }
+
+      .tool-card {
+        min-height: 56px;
+        padding: 0.55rem 0.75rem;
       }
       .shortcuts-bar {
         display: none;
@@ -774,7 +860,7 @@
 
       <div class="stats-counter">
         <span>Tổng số:</span>
-        <span class="stats-badge" id="toolCountBadge">5 công cụ</span>
+        <span class="stats-badge" id="toolCountBadge">7 công cụ</span>
       </div>
     </div>
 
@@ -790,6 +876,10 @@
       <span class="shortcut-item"><span class="key-badge">4</span> Hình Học 2D Ver2</span>
       <span class="shortcut-item">•</span>
       <span class="shortcut-item"><span class="key-badge">5</span> Tài Liệu</span>
+      <span class="shortcut-item">•</span>
+      <span class="shortcut-item"><span class="key-badge">6</span> EDU AI</span>
+      <span class="shortcut-item">•</span>
+      <span class="shortcut-item"><span class="key-badge">7</span> EDU BOARD</span>
       <span class="shortcut-item">•</span>
       <span class="shortcut-item"><span class="key-badge">/</span> Tìm kiếm</span>
     </div>
@@ -1004,9 +1094,85 @@
         </div>
       </article>
 
-    </div>
+      <!-- ==================== 6. EDU AI ==================== -->
+      <article class="tool-card card-eduai" data-key="6" data-tags="eduai edu ai trí tuệ nhân tạo giải toán api học tập vn-ai.cloud">
+        <div class="card-top">
+          <div class="card-icon-wrap">
+            <i class="fa-solid fa-wand-magic-sparkles"></i>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <span class="card-badge-status">
+              <span class="status-dot online"></span>
+              <span>AI Online</span>
+            </span>
+            <span class="card-quickkey">Phím 6</span>
+          </div>
+        </div>
 
-    <!-- Empty search notice -->
+        <div class="card-title-group">
+          <h2 class="card-title">EDU AI</h2>
+          <div class="card-subtitle">Trợ Lý AI Học Tập &amp; Giải Toán</div>
+        </div>
+
+        <p class="card-desc">
+          Trợ lý học tập thông minh hỗ trợ phân tích đề toán, gợi ý hướng giải từng bước và giải thích kiến thức theo nhu cầu của học sinh.
+        </p>
+
+        <div class="card-tags">
+          <span class="card-tag">AI học tập</span>
+          <span class="card-tag">Giải toán</span>
+          <span class="card-tag">API</span>
+          <span class="card-tag">Gợi ý từng bước</span>
+        </div>
+
+        <div class="card-actions">
+          <a href="https://eduAI.vn-ai.cloud" class="btn-launch" target="_blank" rel="noopener noreferrer">
+            <span>Mở EDU AI</span>
+            <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          </a>
+        </div>
+      </article>
+
+      <!-- ==================== 7. EDU BOARD ==================== -->
+      <article class="tool-card card-eduboard" data-key="7" data-tags="eduboard edu board bảng trắng whiteboard geochalk vinacal bảng vẽ vn-ai.cloud">
+        <div class="card-top">
+          <div class="card-icon-wrap">
+            <i class="fa-solid fa-chalkboard"></i>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <span class="card-badge-status">
+              <span class="status-dot checking"></span>
+              <span>Đang phát triển</span>
+            </span>
+            <span class="card-quickkey">Phím 7</span>
+          </div>
+        </div>
+
+        <div class="card-title-group">
+          <h2 class="card-title">EDU BOARD</h2>
+          <div class="card-subtitle">Bảng Trắng Tương Tác Tích Hợp Toán Học</div>
+        </div>
+
+        <p class="card-desc">
+          Không gian bảng trắng trực tuyến để trình bày và cộng tác: tích hợp GeoChalk cho hình học, Vinacal 680EX cho kiểm chứng tính toán và các công cụ dạy học trực quan.
+        </p>
+
+        <div class="card-tags">
+          <span class="card-tag">Whiteboard</span>
+          <span class="card-tag">GeoChalk</span>
+          <span class="card-tag">Vinacal 680EX</span>
+          <span class="card-tag">Cộng tác</span>
+        </div>
+
+        <div class="card-actions">
+          <a href="https://eduboard.vn-ai.cloud" class="btn-launch" target="_blank" rel="noopener noreferrer">
+            <span>Mở EDU BOARD</span>
+            <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          </a>
+        </div>
+      </article>
+
+    </div>
     <div id="noResultsNotice" style="display: none; text-align: center; padding: 4rem 1rem;">
       <i class="fa-solid fa-magnifying-glass" style="font-size: 2.5rem; color: var(--text-subtle); margin-bottom: 1rem;"></i>
       <h3 style="font-size: 1.25rem; font-weight: 700; margin-bottom: 0.5rem;">Không tìm thấy công cụ phù hợp</h3>
@@ -1023,7 +1189,7 @@
         <span>Math Hub &bull; Cổng Điều Hướng Công Cụ Học Tập</span>
       </div>
       <div>
-        <span>Nhấn phím <b>1 – 5</b> để truy cập nhanh từng công cụ</span>
+        <span>Nhấn phím <b>1 – 7</b> để truy cập nhanh từng công cụ</span>
       </div>
     </div>
   </footer>
@@ -1091,10 +1257,40 @@
     window.addEventListener('DOMContentLoaded', checkEduShareServer);
 
     // ----------------------------------------------------
-    // 3. SEARCH & FILTER
+    // 3. TOOL BUTTONS
+    // ----------------------------------------------------
+    const cards = document.querySelectorAll('.tool-card');
+    cards.forEach(card => {
+      const launchLink = card.querySelector('.btn-launch');
+      const openTool = () => {
+        if (!launchLink) return;
+        const target = launchLink.getAttribute('target');
+        if (target === '_blank') {
+          window.open(launchLink.href, '_blank', 'noopener,noreferrer');
+        } else {
+          window.location.href = launchLink.href;
+        }
+      };
+
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      card.setAttribute('aria-label', `Mở ${card.querySelector('.card-title').textContent.trim()}`);
+      card.addEventListener('click', (event) => {
+        if (event.target.closest('a')) return;
+        openTool();
+      });
+      card.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openTool();
+        }
+      });
+    });
+
+    // ----------------------------------------------------
+    // 4. SEARCH & FILTER
     // ----------------------------------------------------
     const searchInput = document.getElementById('searchInput');
-    const cards = document.querySelectorAll('.tool-card');
     const noResultsNotice = document.getElementById('noResultsNotice');
     const countBadge = document.getElementById('toolCountBadge');
 
@@ -1122,14 +1318,16 @@
     });
 
     // ----------------------------------------------------
-    // 4. KEYBOARD SHORTCUTS (1 - 5, /)
+    // 4. KEYBOARD SHORTCUTS (1 - 7, /)
     // ----------------------------------------------------
     const toolLinks = {
       '1': { url: 'http://192.168.1.240:5500/', name: 'EduShare' },
       '2': { url: 'smt/index.html', name: 'Vinacal 680EX' },
       '3': { url: 'geochalk/geochalk.html', name: 'Hình Học (GeoChalk)' },
       '4': { url: 'toan/hh2D.html', name: 'Hình Học 2D Ver2' },
-      '5': { url: 'toan/tailieutonghop.html', name: 'Tài Liệu Toán Học' }
+      '5': { url: 'toan/tailieutonghop.html', name: 'Tài Liệu Toán Học' },
+      '6': { url: 'https://eduAI.vn-ai.cloud', name: 'EDU AI' },
+      '7': { url: 'https://eduboard.vn-ai.cloud', name: 'EDU BOARD' }
     };
 
     window.addEventListener('keydown', (e) => {

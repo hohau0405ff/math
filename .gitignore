@@ -28,3 +28,13 @@ scratch/
 .claude/
 .vscode/
 .idea/
+
+# Documents & PDF (không đẩy tài liệu dự thi lên git)
+*.docx
+*.doc
+*.pdf
+*.pptx
+
+# Node dependencies & build output
+node_modules/
+dist/

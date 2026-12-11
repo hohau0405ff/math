@@ -1,0 +1,25 @@
+{
+  "name": "giasu-ai-edushare",
+  "version": "2.1.0",
+  "description": "Gia sư AI giao diện React giống ChatGPT, đăng nhập EduShare, đa chuẩn Gemini/OpenAI/Claude, Admin quản lý API, Redis RAM cache, MariaDB và Docker.",
+  "main": "server.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ioredis": "^5.4.2",
+    "mysql2": "^3.11.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.0.5"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

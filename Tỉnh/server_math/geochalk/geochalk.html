@@ -883,6 +883,124 @@
             opacity: 1;
         }
 
+        /* Huy hiệu tên file đang mở & menu Lưu / Lưu thành bản mới */
+        .active-file-pill {
+            display: none;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 9px;
+            border-radius: 14px;
+            font-size: 11.5px;
+            font-weight: 600;
+            background: rgba(29, 82, 63, 0.72);
+            border: 1px solid var(--chalkboard-active-border);
+            color: var(--chalk-white);
+            max-width: 175px;
+            flex-shrink: 1;
+            min-width: 0;
+        }
+        .active-file-pill.visible {
+            display: inline-flex;
+        }
+        .active-file-pill .file-source-tag {
+            font-size: 10px;
+            color: var(--chalk-yellow);
+            flex-shrink: 0;
+        }
+        .active-file-pill .file-name-text {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .save-dropdown-wrap {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            flex-shrink: 0;
+        }
+        .save-nav-btn {
+            background: rgba(72, 184, 143, 0.18);
+            border-color: rgba(72, 184, 143, 0.5);
+            color: #ecfdf5;
+        }
+        .save-nav-btn:hover {
+            background: var(--chalkboard-active);
+            border-color: var(--chalk-green);
+        }
+        .save-dropdown-menu {
+            display: none;
+            position: absolute;
+            top: calc(100% + 6px);
+            right: 0;
+            min-width: 245px;
+            background: var(--chalkboard-dark);
+            border: 1px solid var(--chalkboard-active-border);
+            border-radius: 10px;
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+            padding: 6px;
+            z-index: 2500;
+            flex-direction: column;
+            gap: 3px;
+        }
+        .save-dropdown-menu.open {
+            display: flex;
+        }
+        .save-menu-meta {
+            padding: 6px 10px 7px;
+            margin-bottom: 2px;
+            border-bottom: 1px solid var(--chalkboard-border);
+            font-size: 11px;
+            color: var(--chalkboard-text-dim);
+            line-height: 1.35;
+        }
+        .save-menu-meta strong {
+            color: var(--chalk-yellow);
+            display: block;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .save-menu-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            width: 100%;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 7px;
+            padding: 8px 10px;
+            color: var(--chalk-white);
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            text-align: left;
+            transition: all 0.15s ease;
+        }
+        .save-menu-item:hover {
+            background: var(--chalkboard-active);
+            border-color: var(--chalkboard-active-border);
+        }
+        .save-menu-item-left {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .save-menu-shortcut {
+            font-size: 10.5px;
+            font-weight: 600;
+            color: var(--chalkboard-text-dim);
+            background: rgba(255, 255, 255, 0.08);
+            padding: 2px 6px;
+            border-radius: 4px;
+        }
+        .save-menu-divider {
+            height: 1px;
+            background: var(--chalkboard-border);
+            margin: 3px 4px;
+        }
+
         /* Tối ưu giao diện cho màn hình điện thoại di động */
         @media (max-width: 768px) {
             #top-nav {
@@ -895,7 +1013,8 @@
             }
             .brand-section span,
             .brand-badge,
-            .action-text {
+            .action-text,
+            .active-file-pill {
                 display: none !important;
             }
             #clear-canvas-btn .action-text {
@@ -981,6 +1100,31 @@
 
             <!-- Thao tác bổ trợ -->
             <div class="nav-actions">
+                <div class="active-file-pill" id="active-file-pill" title="">
+                    <span class="file-source-tag">📄</span>
+                    <span class="file-name-text" id="active-file-name">Chưa lưu</span>
+                </div>
+                <div class="save-dropdown-wrap" id="save-dropdown-wrap">
+                    <button type="button" class="icon-btn save-nav-btn" id="save-nav-btn" onclick="toggleSaveDropdown(event)" title="Lưu bản vẽ (Ctrl+S)">
+                        <span class="btn-icon">💾</span>
+                        <span class="action-text">Lưu</span>
+                    </button>
+                    <div class="save-dropdown-menu" id="save-dropdown-menu" role="menu">
+                        <div class="save-menu-meta" id="save-menu-meta">
+                            <strong id="save-menu-file-name">Chưa có bản lưu</strong>
+                            <span id="save-menu-file-hint">Lưu lần đầu sẽ tạo bản vẽ mới trên tài khoản</span>
+                        </div>
+                        <button type="button" class="save-menu-item" onclick="handleSaveMenuAction('save')" title="Ghi đè bản đang mở (Ctrl+S)">
+                            <span class="save-menu-item-left"><span>💾</span><span>Lưu</span></span>
+                            <span class="save-menu-shortcut">Ctrl+S</span>
+                        </button>
+                        <div class="save-menu-divider"></div>
+                        <button type="button" class="save-menu-item" onclick="handleSaveMenuAction('saveAs')" title="Lưu thành bản mới, không ghi đè bản cũ">
+                            <span class="save-menu-item-left"><span>📑</span><span>Lưu thành bản mới</span></span>
+                            <span class="save-menu-shortcut">Save As</span>
+                        </button>
+                    </div>
+                </div>
                 <button class="icon-btn clear-btn danger" onclick="openNewCanvas()" title="Làm sạch bảng vẽ (Clear canvas)" id="clear-canvas-btn">
                     <span class="btn-icon">✕</span>
                     <span class="action-text">clear</span>
@@ -1051,7 +1195,7 @@
                     <label class="form-label">Mật khẩu</label>
                     <input type="password" id="login-password" class="form-input" placeholder="Nhập mật khẩu tài khoản EduShare" required autocomplete="current-password">
                 </div>
-                <input type="hidden" id="login-api-url" value="http://192.168.1.240:5500/api/login">
+                <input type="hidden" id="login-api-url" value="https://edushare.vn-ai.cloud/api/login">
                 <div class="modal-footer" style="padding: 10px 0 0 0; background:transparent; border:none;">
                     <button type="button" class="btn-secondary" onclick="closeModal('login-modal')">Hủy</button>
                     <button type="submit" class="btn-primary" id="login-submit-btn">Đăng nhập</button>
@@ -1060,24 +1204,25 @@
         </div>
     </div>
 
-    <!-- Modal 2: Lưu bản vẽ lên tài khoản -->
+    <!-- Modal 2: Lưu bản vẽ lên tài khoản (lần đầu / Save As) -->
     <div class="modal-overlay" id="save-project-modal" onclick="handleBackdropClick(event, 'save-project-modal')">
         <div class="modal-card" onclick="event.stopPropagation()">
             <div class="modal-header">
-                <div class="modal-title"><span>☁️</span> Lưu bản vẽ lên tài khoản</div>
+                <div class="modal-title" id="save-project-modal-title"><span>☁️</span> Lưu bản vẽ lên tài khoản</div>
                 <button type="button" class="modal-close" onclick="closeModal('save-project-modal')" title="Đóng (Esc)">×</button>
             </div>
             <form class="modal-body" onsubmit="handleSaveProjectSubmit(event)">
+                <input type="hidden" id="save-modal-mode" value="saveAs">
                 <div class="form-group">
                     <label class="form-label">Tên bản vẽ</label>
                     <input type="text" id="project-title-input" class="form-input" placeholder="Ví dụ: Hình chóp S.ABCD, Đồ thị hàm số..." required>
                 </div>
-                <div style="font-size:12px; color: var(--chalkboard-text-dim); line-height: 1.4;">
-                    Bản vẽ sẽ được lưu trữ độc lập trên tài khoản của bạn tại máy chủ GeoChalk (không làm thay đổi hay ảnh hưởng đến dự án gốc).
+                <div id="save-project-modal-hint" style="font-size:12px; color: var(--chalkboard-text-dim); line-height: 1.4;">
+                    Tạo bản vẽ mới trên tài khoản của bạn. Bản đang mở (nếu có) sẽ không bị ghi đè.
                 </div>
                 <div class="modal-footer" style="padding: 10px 0 0 0; background:transparent; border:none;">
                     <button type="button" class="btn-secondary" onclick="closeModal('save-project-modal')">Hủy</button>
-                    <button type="submit" class="btn-primary" id="save-project-submit-btn">Lưu lên Cloud</button>
+                    <button type="submit" class="btn-primary" id="save-project-submit-btn">Lưu thành bản mới</button>
                 </div>
             </form>
         </div>
@@ -1321,6 +1466,73 @@
         let loginAbortController = null;
         let currentActiveProjectId = null;
         let currentActiveProjectTitle = '';
+        let isCloudSaving = false;
+
+        function updateActiveFileUI() {
+            const pill = document.getElementById('active-file-pill');
+            const nameEl = document.getElementById('active-file-name');
+            const menuName = document.getElementById('save-menu-file-name');
+            const menuHint = document.getElementById('save-menu-file-hint');
+
+            if (currentActiveProjectId && currentActiveProjectTitle) {
+                if (nameEl) nameEl.textContent = currentActiveProjectTitle;
+                if (pill) {
+                    pill.classList.add('visible');
+                    pill.title = `Đang mở: ${currentActiveProjectTitle}`;
+                }
+                if (menuName) menuName.textContent = currentActiveProjectTitle;
+                if (menuHint) menuHint.textContent = 'Ctrl+S ghi đè bản này · Save As tạo bản mới';
+            } else {
+                if (nameEl) nameEl.textContent = currentActiveProjectTitle || 'Chưa lưu';
+                if (pill) {
+                    if (currentActiveProjectTitle) {
+                        pill.classList.add('visible');
+                        pill.title = currentActiveProjectTitle;
+                    } else {
+                        pill.classList.remove('visible');
+                        pill.title = '';
+                    }
+                }
+                if (menuName) menuName.textContent = currentActiveProjectTitle || 'Chưa có bản lưu';
+                if (menuHint) menuHint.textContent = 'Lưu lần đầu sẽ tạo bản vẽ mới trên tài khoản';
+            }
+        }
+
+        function toggleSaveDropdown(event) {
+            if (event) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            const menu = document.getElementById('save-dropdown-menu');
+            if (!menu) return;
+            const willOpen = !menu.classList.contains('open');
+            closeSaveDropdown();
+            if (willOpen) {
+                updateActiveFileUI();
+                menu.classList.add('open');
+            }
+        }
+
+        function closeSaveDropdown() {
+            const menu = document.getElementById('save-dropdown-menu');
+            if (menu) menu.classList.remove('open');
+        }
+
+        function handleSaveMenuAction(action) {
+            closeSaveDropdown();
+            if (action === 'saveAs') {
+                requestSaveAs();
+            } else {
+                requestSave();
+            }
+        }
+
+        document.addEventListener('click', function(e) {
+            const wrap = document.getElementById('save-dropdown-wrap');
+            if (wrap && !wrap.contains(e.target)) {
+                closeSaveDropdown();
+            }
+        });
 
         function openModal(id) {
             const m = document.getElementById(id);
@@ -1353,7 +1565,8 @@
                 const btn = document.getElementById('save-project-submit-btn');
                 if (btn) {
                     btn.disabled = false;
-                    btn.textContent = 'Lưu lên Cloud';
+                    const mode = document.getElementById('save-modal-mode');
+                    btn.textContent = (mode && mode.value === 'firstSave') ? 'Lưu lên Cloud' : 'Lưu thành bản mới';
                 }
             }
             if (id === 'share-project-modal') {
@@ -1371,6 +1584,7 @@
         function handleGlobalKeydown(e) {
             // 1. Phím Escape: đóng nhanh bất kỳ modal nào đang mở
             if (e.key === 'Escape' || e.key === 'Esc') {
+                closeSaveDropdown();
                 document.querySelectorAll('.modal-overlay.active').forEach(m => closeModal(m.id));
                 return;
             }
@@ -1406,18 +1620,8 @@
                     if (cancelBtn) cancelBtn.click();
                 } catch(err) {}
 
-                // Kiểm tra trạng thái đăng nhập tài khoản EduShare
-                if (!currentUser) {
-                    if (window.__currentShareId) {
-                        pendingActionAfterLogin = { type: 'clone_share', shareId: window.__currentShareId };
-                        openLoginModal('Vui lòng đăng nhập tài khoản EduShare để nhân bản bản vẽ này vào Save Online và lưu các chỉnh sửa của bạn.');
-                    } else {
-                        pendingActionAfterLogin = 'save';
-                        openLoginModal('Vui lòng đăng nhập tài khoản EduShare để lưu bản vẽ trực tuyến.');
-                    }
-                } else {
-                    openSaveModal();
-                }
+                // Ctrl+S = Save (ghi đè nếu đã mở dự án cũ; lần đầu thì hỏi tên)
+                requestSave();
             }
         }
 
@@ -1478,19 +1682,18 @@
                     return;
                 }
 
-                // 4. Chặn và chuyển hướng nút Save Online / Lưu trực tuyến trong Menu 3 gạch
-                if (txt.includes('save online') || txt.includes('lưu trực tuyến') || (txt.startsWith('lưu') && !txt.includes('máy tính') && !txt.includes('computer'))) {
+                // 4. Chặn và chuyển hướng nút Save Online / Lưu trong Menu 3 gạch
+                if (
+                    menuItem.getAttribute('data-geochalk-menu') === 'save' ||
+                    txt.includes('save online') ||
+                    txt.includes('lưu trực tuyến') ||
+                    (txt.startsWith('lưu') && !txt.includes('máy tính') && !txt.includes('computer') && !txt.includes('thành bản'))
+                ) {
                     e.preventDefault();
                     e.stopPropagation();
                     e.stopImmediatePropagation();
                     closeGeoChalkMenu();
-
-                    if (!currentUser) {
-                        pendingActionAfterLogin = 'save';
-                        openLoginModal('Vui lòng đăng nhập tài khoản EduShare để lưu bản vẽ trực tuyến.');
-                    } else {
-                        openSaveModal();
-                    }
+                    requestSave();
                     return;
                 }
 
@@ -1545,8 +1748,10 @@
                 if (!currentUser) {
                     pendingActionAfterLogin = 'save';
                     openLoginModal('Vui lòng đăng nhập tài khoản EduShare để lưu bản vẽ trực tuyến.');
+                } else if (currentActiveProjectId) {
+                    requestSave();
                 } else {
-                    openSaveModal(enteredTitle);
+                    openSaveModal(enteredTitle, 'firstSave');
                 }
                 return;
             }
@@ -1593,7 +1798,7 @@
             const email = emailInput ? emailInput.value.trim() : '';
             const password = passwordInput ? passwordInput.value : '';
             const authUrlInput = document.getElementById('login-api-url');
-            const authUrl = (window.EDUSHARE_AUTH_URL) || (authUrlInput ? authUrlInput.value.trim() : 'http://192.168.1.240:5500/api/login');
+            const authUrl = (window.EDUSHARE_AUTH_URL) || (authUrlInput ? authUrlInput.value.trim() : 'https://edushare.vn-ai.cloud/api/login');
             const errBox = document.getElementById('login-error-msg');
             const submitBtn = document.getElementById('login-submit-btn');
 
@@ -1667,8 +1872,12 @@
                         setTimeout(() => handleAccessShareLink(targetShareId), 350);
                     } else if (pendingActionAfterLogin === 'save') {
                         pendingActionAfterLogin = null;
-                        showToast(`Chào mừng ${currentUser.name || currentUser.email}! Đã kết nối EduShare. Mời bạn lưu bài vẽ.`);
-                        setTimeout(() => openSaveModal(), 350);
+                        showToast(`Chào mừng ${currentUser.name || currentUser.email}! Đã kết nối EduShare. Đang lưu bài vẽ...`);
+                        setTimeout(() => requestSave(), 350);
+                    } else if (pendingActionAfterLogin === 'saveAs') {
+                        pendingActionAfterLogin = null;
+                        showToast(`Chào mừng ${currentUser.name || currentUser.email}! Đã kết nối EduShare.`);
+                        setTimeout(() => requestSaveAs(), 350);
                     } else if (pendingActionAfterLogin === 'openProjects') {
                         pendingActionAfterLogin = null;
                         showToast(`Chào mừng ${currentUser.name || currentUser.email}! Đã kết nối EduShare.`);
@@ -1687,7 +1896,7 @@
                         } else if (data && (data.message || data.detail)) {
                             errBox.textContent = data.message || data.detail;
                         } else {
-                            errBox.textContent = 'Không thể kết nối đến máy chủ EduShare (192.168.1.240:5500). Vui lòng kiểm tra lại server.';
+                            errBox.textContent = 'Không thể kết nối đến máy chủ EduShare. Vui lòng kiểm tra lại kết nối mạng.';
                         }
                         errBox.style.display = 'block';
                     }
@@ -1725,32 +1934,187 @@
             showToast('Đã đăng xuất tài khoản EduShare.');
         }
 
-        function openSaveModal(defaultTitle) {
-            if (!currentUser) {
-                if (window.__currentShareId) {
-                    pendingActionAfterLogin = { type: 'clone_share', shareId: window.__currentShareId };
-                    openLoginModal('Vui lòng đăng nhập tài khoản EduShare để nhân bản bản vẽ này vào Save Online và lưu các chỉnh sửa của bạn.');
-                } else {
-                    pendingActionAfterLogin = 'save';
-                    openLoginModal('Vui lòng đăng nhập tài khoản EduShare để lưu bản vẽ trực tuyến.');
-                }
+        function ensureLoggedInForSave(pendingAction) {
+            if (currentUser) return true;
+            if (window.__currentShareId) {
+                pendingActionAfterLogin = { type: 'clone_share', shareId: window.__currentShareId };
+                openLoginModal('Vui lòng đăng nhập tài khoản EduShare để nhân bản bản vẽ này vào Save Online và lưu các chỉnh sửa của bạn.');
+            } else {
+                pendingActionAfterLogin = pendingAction || 'save';
+                openLoginModal('Vui lòng đăng nhập tài khoản EduShare để lưu bản vẽ trực tuyến.');
+            }
+            return false;
+        }
+
+        function getDefaultProjectTitle(preferExisting) {
+            if (preferExisting && currentActiveProjectTitle) {
+                return currentActiveProjectTitle;
+            }
+            const appNames = {
+                '3d': 'Hình học 3D',
+                'geometry': 'Hình học phẳng',
+                'graphing': 'Đồ thị',
+                'cas': 'Đại số CAS'
+            };
+            const now = new Date();
+            const timeStr = `${now.getHours()}h${String(now.getMinutes()).padStart(2, '0')}`;
+            return `${appNames[currentApp] || 'Bản vẽ'} (${timeStr})`;
+        }
+
+        function getCanvasXmlOrAlert() {
+            const ggb = window.geoChalkApplet || window.ggbApplet;
+            if (!ggb || !ggb.getXML) {
+                alert('Bảng vẽ chưa sẵn sàng để lưu.');
+                return null;
+            }
+            const xmlData = ggb.getXML();
+            if (!xmlData || xmlData.length < 50) {
+                alert('Bản vẽ trống, không có gì để lưu.');
+                return null;
+            }
+            return xmlData;
+        }
+
+        /** Ctrl+S / Lưu: ghi đè dự án đang mở; lần đầu thì hỏi tên */
+        function requestSave() {
+            closeSaveDropdown();
+            if (!ensureLoggedInForSave('save')) return;
+
+            if (currentActiveProjectId) {
+                saveProjectToCloud({
+                    title: currentActiveProjectTitle || getDefaultProjectTitle(true),
+                    projectId: currentActiveProjectId,
+                    asNew: false
+                });
                 return;
             }
+
+            openSaveModal(getDefaultProjectTitle(true), 'firstSave');
+        }
+
+        /** Save As: luôn tạo bản mới với tên mới, không ghi đè bản cũ */
+        function requestSaveAs() {
+            closeSaveDropdown();
+            if (!ensureLoggedInForSave('saveAs')) return;
+
+            let suggested = getDefaultProjectTitle(true);
+            if (currentActiveProjectId && currentActiveProjectTitle) {
+                suggested = `${currentActiveProjectTitle} (bản mới)`;
+            }
+            openSaveModal(suggested, 'saveAs');
+        }
+
+        function openSaveModal(defaultTitle, mode) {
+            if (!ensureLoggedInForSave(mode === 'saveAs' ? 'saveAs' : 'save')) return;
+
+            const saveMode = mode || 'saveAs';
+            const modeInput = document.getElementById('save-modal-mode');
+            if (modeInput) modeInput.value = saveMode;
+
+            const titleEl = document.getElementById('save-project-modal-title');
+            const hintEl = document.getElementById('save-project-modal-hint');
+            const submitBtn = document.getElementById('save-project-submit-btn');
             const titleInput = document.getElementById('project-title-input');
-            if (defaultTitle && defaultTitle.trim().length > 0) {
-                titleInput.value = defaultTitle.trim();
+
+            if (saveMode === 'firstSave') {
+                if (titleEl) titleEl.innerHTML = '<span>☁️</span> Lưu bản vẽ lên tài khoản';
+                if (hintEl) hintEl.textContent = 'Đây là lần lưu đầu tiên. Bản vẽ sẽ được tạo mới trên tài khoản EduShare của bạn.';
+                if (submitBtn) submitBtn.textContent = 'Lưu lên Cloud';
             } else {
-                const appNames = {
-                    '3d': 'Hình học 3D',
-                    'geometry': 'Hình học phẳng',
-                    'graphing': 'Đồ thị',
-                    'cas': 'Đại số CAS'
-                };
-                const now = new Date();
-                const timeStr = `${now.getHours()}h${String(now.getMinutes()).padStart(2, '0')}`;
-                titleInput.value = `${appNames[currentApp] || 'Bản vẽ'} (${timeStr})`;
+                if (titleEl) titleEl.innerHTML = '<span>📑</span> Lưu thành bản mới';
+                if (hintEl) hintEl.textContent = 'Tạo bản vẽ mới với tên riêng. Bản đang mở trên tài khoản sẽ không bị ghi đè.';
+                if (submitBtn) submitBtn.textContent = 'Lưu thành bản mới';
+            }
+
+            if (titleInput) {
+                titleInput.value = (defaultTitle && defaultTitle.trim()) ? defaultTitle.trim() : getDefaultProjectTitle(false);
             }
             openModal('save-project-modal');
+        }
+
+        async function saveProjectToCloud({ title, projectId, asNew, fromModal }) {
+            if (!currentUser || isCloudSaving) return false;
+
+            const xmlData = getCanvasXmlOrAlert();
+            if (!xmlData) return false;
+
+            const finalTitle = (title || '').trim() || getDefaultProjectTitle(true);
+            const saveBtn = document.getElementById('save-project-submit-btn');
+            const previousBtnText = saveBtn ? saveBtn.textContent : '';
+
+            isCloudSaving = true;
+            if (fromModal && saveBtn) {
+                saveBtn.disabled = true;
+                saveBtn.textContent = 'Đang lưu...';
+            } else {
+                showToast('Đang lưu lên Cloud...');
+            }
+
+            try {
+                const payload = {
+                    userId: currentUser.id,
+                    userEmail: currentUser.email || '',
+                    title: finalTitle,
+                    appType: currentApp,
+                    xmlData: xmlData
+                };
+
+                // Save: gửi projectId để UPDATE. Save As / lần đầu: bỏ trống để INSERT bản mới.
+                if (!asNew && projectId) {
+                    payload.projectId = projectId;
+                }
+
+                const response = await fetch(resolveGeochalkApi('/api/projects/save'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const res = await response.json();
+                if (response.ok && res.status === 'success') {
+                    if (res.project && res.project.id) {
+                        currentActiveProjectId = res.project.id;
+                        currentActiveProjectTitle = res.project.title || finalTitle;
+                    } else {
+                        currentActiveProjectTitle = finalTitle;
+                    }
+                    updateActiveFileUI();
+                    if (fromModal) closeModal('save-project-modal');
+
+                    const isUpdate = !!res.isUpdate;
+                    showToast(isUpdate
+                        ? `✓ Đã lưu thay đổi vào "${currentActiveProjectTitle}"`
+                        : `✓ Đã tạo bản mới "${currentActiveProjectTitle}"`);
+
+                    const badge = document.getElementById('save-status-badge');
+                    if (badge) {
+                        badge.className = 'save-badge saved';
+                        badge.innerHTML = '<span class="save-icon">☁️</span><span class="action-text">Đã lưu Online</span>';
+                    }
+                    triggerAutoSave();
+                    return true;
+                }
+
+                // Không có quyền ghi đè bản của người khác → chuyển sang Save As
+                if (response.status === 403 && projectId && !asNew) {
+                    showToast('Không thể ghi đè bản gốc. Hãy lưu thành bản mới.');
+                    openSaveModal(`${finalTitle} (bản mới)`, 'saveAs');
+                    return false;
+                }
+
+                alert(res.message || 'Lưu thất bại.');
+                return false;
+            } catch (err) {
+                alert('Lỗi kết nối khi lưu bản vẽ: ' + err.message);
+                return false;
+            } finally {
+                isCloudSaving = false;
+                if (fromModal && saveBtn) {
+                    saveBtn.disabled = false;
+                    const mode = document.getElementById('save-modal-mode');
+                    saveBtn.textContent = previousBtnText || ((mode && mode.value === 'firstSave') ? 'Lưu lên Cloud' : 'Lưu thành bản mới');
+                }
+            }
         }
 
         async function handleSaveProjectSubmit(event) {
@@ -1758,59 +2122,18 @@
             if (!currentUser) return;
 
             const title = document.getElementById('project-title-input').value.trim();
-            const saveBtn = document.getElementById('save-project-submit-btn');
-
-            const ggb = window.ggbApplet;
-            if (!ggb || !ggb.getXML) {
-                alert('Bảng vẽ chưa sẵn sàng để lưu.');
+            if (!title) {
+                alert('Vui lòng nhập tên bản vẽ.');
                 return;
             }
 
-            const xmlData = ggb.getXML();
-            if (!xmlData || xmlData.length < 50) {
-                alert('Bản vẽ trống, không có gì để lưu.');
-                return;
-            }
-
-            saveBtn.disabled = true;
-            saveBtn.textContent = 'Đang lưu...';
-
-            try {
-                const response = await fetch(resolveGeochalkApi('/api/projects/save'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        userId: currentUser.id,
-                        userEmail: currentUser.email || '',
-                        title: title,
-                        appType: currentApp,
-                        xmlData: xmlData
-                    })
-                });
-
-                const res = await response.json();
-                if (response.ok && res.status === 'success') {
-                    if (res.project && res.project.id) {
-                        currentActiveProjectId = res.project.id;
-                        currentActiveProjectTitle = title;
-                    }
-                    closeModal('save-project-modal');
-                    showToast(`✓ Đã lưu "${title}" lên tài khoản!`);
-
-                    const badge = document.getElementById('save-status-badge');
-                    if (badge) {
-                        badge.className = 'save-badge saved';
-                        badge.innerHTML = '<span class="save-icon">☁️</span><span class="action-text">Đã lưu Online</span>';
-                    }
-                } else {
-                    alert(res.message || 'Lưu thất bại.');
-                }
-            } catch (err) {
-                alert('Lỗi kết nối khi lưu bản vẽ: ' + err.message);
-            } finally {
-                saveBtn.disabled = false;
-                saveBtn.textContent = 'Lưu lên Cloud';
-            }
+            // firstSave và saveAs đều tạo bản mới (không gửi projectId) để tránh nhân bản lãng phí khi Save
+            await saveProjectToCloud({
+                title,
+                projectId: null,
+                asNew: true,
+                fromModal: true
+            });
         }
 
         // =========================================================
@@ -1894,6 +2217,7 @@
                 if (response.ok && data.status === 'success' && data.project) {
                     currentActiveProjectId = data.project.id;
                     currentActiveProjectTitle = data.project.title || projectTitle;
+                    updateActiveFileUI();
 
                     // Đường dẫn trỏ THẲNG 100% vào bảng vẽ (Bảo đảm không bị rơi về trang chủ Math Hub)
                     const shareCode = encodeURIComponent(data.project.shareId || data.project.id);
@@ -2088,6 +2412,7 @@
                             // Ở chế độ xem của khách: không gán ID dự án để không ghi đè bài gốc
                             currentActiveProjectId = null;
                             currentActiveProjectTitle = project.title;
+                            updateActiveFileUI();
                             showGuestBanner(project.title, project.userEmail);
                             showToast(`👁️ Bạn đang xem bản vẽ "${project.title}". Đăng nhập để lưu & sửa độc lập!`);
                         } else {
@@ -2168,6 +2493,7 @@
                         // Gán ID bản sao độc lập của User B (không còn dùng ID gốc của User A)
                         currentActiveProjectId = project.id;
                         currentActiveProjectTitle = project.title;
+                        updateActiveFileUI();
                         triggerAutoSave();
 
                         if (data.isAuthor) {
@@ -2364,6 +2690,7 @@
                         closeModal('projects-modal');
                         currentActiveProjectId = data.project.id;
                         currentActiveProjectTitle = data.project.title;
+                        updateActiveFileUI();
                         showToast(`✓ Đã mở: "${data.project.title}"`);
                         triggerAutoSave();
                     }
@@ -2493,6 +2820,7 @@
                     localStorage.removeItem(STORAGE_KEY);
                     currentActiveProjectId = null;
                     currentActiveProjectTitle = '';
+                    updateActiveFileUI();
                     if (window.ggbApplet && window.ggbApplet.newConstruction) {
                         window.ggbApplet.newConstruction();
                     }
@@ -2617,17 +2945,7 @@
                     const cancelBtn = nativeSaveDialog.querySelector('.dialogNeutralBtn, .cancelBtn');
                     if (cancelBtn) cancelBtn.click();
 
-                    if (!currentUser) {
-                        if (window.__currentShareId) {
-                            pendingActionAfterLogin = { type: 'clone_share', shareId: window.__currentShareId };
-                            openLoginModal('Vui lòng đăng nhập tài khoản EduShare để nhân bản bản vẽ này vào Save Online và lưu các chỉnh sửa của bạn.');
-                        } else {
-                            pendingActionAfterLogin = 'save';
-                            openLoginModal('Vui lòng đăng nhập tài khoản EduShare để lưu bản vẽ trực tuyến.');
-                        }
-                    } else {
-                        openSaveModal();
-                    }
+                    requestSave();
                 }
 
                 // Ẩn hoàn toàn Help & Feedback trong menu 3 gạch
@@ -2638,7 +2956,7 @@
                     }
                 });
 
-                // Tùy biến "Bảng vẽ mới" và "Mở bảng vẽ" trong menu 3 gạch
+                // Tùy biến "Bảng vẽ mới", "Mở bảng vẽ" và "Lưu" trong menu 3 gạch
                 document.querySelectorAll('.menuView li, .mainMenu li, .menuPanelContainer li').forEach(item => {
                     const rawTxt = (item.innerText || '').trim();
                     const txt = rawTxt.toLowerCase();
@@ -2671,6 +2989,25 @@
                                 item.append(' Mở bảng vẽ');
                             } else {
                                 item.innerText = 'Mở bảng vẽ';
+                            }
+                        }
+                    }
+
+                    // Lưu (Save Online) — ghi đè nếu đang mở dự án cũ
+                    if (txt.includes('save online') || txt.includes('lưu trực tuyến') || item.getAttribute('data-geochalk-menu') === 'save') {
+                        if (!item.hasAttribute('data-geochalk-menu')) item.setAttribute('data-geochalk-menu', 'save');
+                        const saveTitle = currentActiveProjectId
+                            ? 'Lưu thay đổi vào bản đang mở (Ctrl+S)'
+                            : 'Lưu bản vẽ lên tài khoản (Ctrl+S)';
+                        item.setAttribute('title', saveTitle);
+                        if (rawTxt !== 'Lưu') {
+                            const img = item.querySelector('img');
+                            if (img) {
+                                item.innerHTML = '';
+                                item.appendChild(img);
+                                item.append(' Lưu');
+                            } else {
+                                item.innerText = 'Lưu';
                             }
                         }
                     }
@@ -2776,6 +3113,7 @@
                             currentActiveProjectTitle = window.__pendingProjectToLoad.title;
                             triggerAutoSave();
                         }
+                        updateActiveFileUI();
                         window.__pendingProjectToLoad = null;
                     } catch(e) {}
                 }
@@ -2792,6 +3130,8 @@
                         history.replaceState(null, '', window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : ''));
                     }
                 }
+
+                updateActiveFileUI();
 
                 // 2. Gắn hệ trục tọa độ và lưới ngay khi tải (tự động áp dụng từ LocalStorage nếu có)
                 if (currentApp === '3d' && window.GeoChalk3DSettings) {

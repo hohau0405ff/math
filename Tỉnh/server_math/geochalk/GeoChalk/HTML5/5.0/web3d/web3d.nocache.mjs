@@ -306,7 +306,7 @@ function setupWaitForBodyLoad(callback) {
       // __PERMUTATIONS_BEGIN__
       // Permutation logic is injected here. this code populates the
       // answers variable.
-      strongName = '89EAAC7096ECFDF6F8E851E8D8B0340A';// __PERMUTATIONS_END__
+      strongName = '5A13CF8FFFDD0F788D1B614B89D66AA9';// __PERMUTATIONS_END__
       var idx = strongName.indexOf(':');
       if (idx != -1) {
         softPermutationId = parseInt(strongName.substring(idx + 1), 10);

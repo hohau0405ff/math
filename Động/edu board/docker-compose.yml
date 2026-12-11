@@ -1,0 +1,86 @@
+services:
+  eduboard-app:
+    build: .
+    image: eduboard-app:latest
+    container_name: eduboard-app
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3080}:3080"
+    environment:
+      PORT: 3080
+      NODE_ENV: production
+      MARIADB_HOST: eduboard-mariadb
+      MARIADB_PORT: 3306
+      MARIADB_USER: ${MARIADB_USER:-eduboard}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-eduboard_pass}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-eduboard}
+      REDIS_URL: redis://eduboard-redis:6379
+      JWT_SECRET: ${JWT_SECRET:-please-change-this-to-a-long-random-string}
+      EDUSHARE_AUTH_URL: ${EDUSHARE_AUTH_URL:-https://edushare.vn-ai.cloud/api/login}
+      EDUSHARE_BASE_URL: ${EDUSHARE_BASE_URL:-https://edushare.vn-ai.cloud}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3080}
+      UPLOAD_DIR: /uploads
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+    volumes:
+      - eduboard-uploads:/uploads
+    depends_on:
+      eduboard-mariadb:
+        condition: service_healthy
+      eduboard-redis:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  eduboard-mariadb:
+    image: mariadb:10.11
+    container_name: eduboard-mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-eduboard_root}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-eduboard}
+      MARIADB_USER: ${MARIADB_USER:-eduboard}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-eduboard_pass}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max_allowed_packet=67108864
+    volumes:
+      - eduboard-db:/var/lib/mysql
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 25s
+
+  eduboard-redis:
+    image: redis:7-alpine
+    container_name: eduboard-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - eduboard-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  eduboard-db:
+  eduboard-redis:
+  eduboard-uploads:

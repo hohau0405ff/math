@@ -1,0 +1,75 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: giasu-ai-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  mariadb:
+    image: mariadb:11
+    container_name: giasu-ai-mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: "${MARIADB_ROOT_PASSWORD:-root_giasu_123}"
+      MARIADB_DATABASE: "${MARIADB_DATABASE:-giasu_ai}"
+      MARIADB_USER: "${MARIADB_USER:-giasu}"
+      MARIADB_PASSWORD: "${MARIADB_PASSWORD:-giasu123}"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  giasu-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: giasu-ai-web
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      mariadb:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      DATA_DIR: "/app/data"
+      # Redis (luu tro chuyen tam & hot cache trong RAM)
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
+      REDIS_TEMP_TTL_SEC: "${REDIS_TEMP_TTL_SEC:-86400}"
+      REDIS_HOT_TTL_SEC: "${REDIS_HOT_TTL_SEC:-3600}"
+      # MariaDB (CSDL ben vung cho hoi thoai, API profiles, cau hinh va log)
+      MARIADB_HOST: "${MARIADB_HOST:-mariadb}"
+      MARIADB_PORT: "${MARIADB_PORT:-3306}"
+      MARIADB_USER: "${MARIADB_USER:-giasu}"
+      MARIADB_PASSWORD: "${MARIADB_PASSWORD:-giasu123}"
+      MARIADB_DATABASE: "${MARIADB_DATABASE:-giasu_ai}"
+      # Dang nhap EduShare
+      EDUSHARE_AUTH_URL: "${EDUSHARE_AUTH_URL:-https://edushare.vn-ai.cloud/api/login}"
+      ALLOW_GUEST: "${ALLOW_GUEST:-true}"
+      ALLOW_USER_CUSTOM_KEY: "${ALLOW_USER_CUSTOM_KEY:-true}"
+      # Tai khoan Admin du phong
+      ADMIN_EMAIL: "${ADMIN_EMAIL:-admin@local}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-admin123}"
+      # API Key mac dinh
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-YOUR_GEMINI_API_KEY}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+    volumes:
+      - ./data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  mariadb_data:

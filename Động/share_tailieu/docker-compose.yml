@@ -9,7 +9,29 @@ services:
     volumes:
       - redis_data:/data
 
-  # 2. DỊCH VỤ WEB BACKEND FASTAPI + SQL + GMAIL SMTP
+  # 2. DỊCH VỤ CƠ SỞ DỮ LIỆU MARIADB 11
+  mariadb:
+    image: mariadb:11
+    container_name: edushare-mariadb
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3306:3306"
+    environment:
+      - MARIADB_ROOT_PASSWORD=${MARIADB_ROOT_PASSWORD:-EduShareRoot2026!}
+      - MARIADB_DATABASE=${MARIADB_DATABASE:-edushare}
+      - MARIADB_USER=${MARIADB_USER:-edushare}
+      - MARIADB_PASSWORD=${MARIADB_PASSWORD:-EduShareDb2026!}
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    volumes:
+      - mariadb_data:/var/lib/mysql
+
+  # 3. WEB CHÍNH: FastAPI + React UI + hội họp WebRTC (tín hiệu qua /ws, media P2P)
   web:
     build:
       context: .
@@ -22,17 +44,47 @@ services:
       - .env
     environment:
       - PORT=5500
-      - DATABASE_URL=sqlite:///./edushare.db
       - REDIS_URL=redis://redis:6379/0
-      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
-      - SMTP_PORT=${SMTP_PORT:-465}
-      - SMTP_USER=${SMTP_USER:-hotrantrunghau951842@gmail.com}
-      - SMTP_PASS=${SMTP_PASS}
-      - FROM_NAME=${FROM_NAME:-Ban Quản Trị EduShare}
+      - DATABASE_URL=mysql+pymysql://${MARIADB_USER:-edushare}:${MARIADB_PASSWORD:-EduShareDb2026!}@mariadb:3306/${MARIADB_DATABASE:-edushare}?charset=utf8mb4
     depends_on:
-      - redis
+      redis:
+        condition: service_started
+      mariadb:
+        condition: service_healthy
     volumes:
       - .:/app
 
+  # 4. TURN RELAY cho hội họp (bật bằng: docker compose --profile turn up -d)
+  #    Cần: TURN_EXTERNAL_IP = IP public của máy, MEET_TURN_SECRET trong .env,
+  #    mở/forward trên router: 3478 TCP+UDP và 49160-49200 UDP.
+  turn:
+    image: coturn/coturn:4.6
+    container_name: edushare-turn
+    restart: unless-stopped
+    profiles: ["turn"]
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "49160-49200:49160-49200/udp"
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --external-ip=${TURN_EXTERNAL_IP:-}
+      - --realm=edushare
+      - --use-auth-secret
+      - --static-auth-secret=${MEET_TURN_SECRET:-}
+      - --fingerprint
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      # Chỉ relay UDP (media WebRTC) → không thể dùng TURN để mở TCP vào MariaDB/Redis trong mạng Docker.
+      # Không chặn dải IP nội bộ: người dùng cùng LAN / cùng máy cần relay tới nhau qua địa chỉ private.
+      - --no-tcp-relay
+
 volumes:
   redis_data:
+  mariadb_data:

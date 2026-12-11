@@ -1,0 +1,86 @@
+:root {
+  --font: "Be Vietnam Pro", system-ui, sans-serif;
+
+  --ink: #0b1220;
+  --ink-2: #334155;
+  --mute: #94a3b8;
+  --line: #e2e8f0;
+  --line-soft: #eef2f7;
+
+  --paper: #f3f6fb;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+
+  --sky: #0068ff;
+  --sky-deep: #0052d6;
+  --sky-soft: #e8f1ff;
+  --mint: #12b886;
+  --rose: #e11d48;
+  --amber: #f59e0b;
+
+  --bubble-out: #0068ff;
+  --bubble-out-text: #ffffff;
+  --bubble-in: #ffffff;
+  --bubble-in-text: #0b1220;
+
+  --rail: 68px;
+  --list: 340px;
+  --radius: 14px;
+  --radius-sm: 10px;
+  --shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font);
+  background: var(--paper);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: var(--sky);
+}
+
+img {
+  max-width: 100%;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

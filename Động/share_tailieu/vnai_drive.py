@@ -5,6 +5,8 @@ Dành cho hệ thống EduShare:
 - API Name: api_edu_share
 - Thư mục lưu trữ: edushare
 - Phương thức xác thực: Bearer Token (API Key dạng 9d_live_...)
+- Hỗ trợ HTTP Client non-blocking (httpx.AsyncClient) cho FastAPI async/BackgroundTasks
+  và httpx.Client đồng bộ cho worker nền.
 - Hỗ trợ tải trực tiếp thông qua backend proxy/stream (không mở giao diện bên thứ 3)
 - Hỗ trợ tự động xóa file định kỳ
 """
@@ -14,11 +16,11 @@ import re
 import json
 import uuid
 import time
-import base64
-import urllib.request
-import urllib.error
-import urllib.parse
-from typing import Optional, Dict, Any, Tuple, Generator
+import asyncio
+import weakref
+from typing import Optional, Dict, Any, Tuple, List
+
+import httpx
 
 # ==================== CẤU HÌNH API DRIVE ====================
 def get_env_var(name: str, default: str = "") -> str:
@@ -36,6 +38,7 @@ def get_env_var(name: str, default: str = "") -> str:
         pass
     return default
 
+
 VNAI_DRIVE_BASE_URL = get_env_var("VNAI_DRIVE_BASE_URL", "https://drive.vn-ai.cloud/api").rstrip("/")
 VNAI_DRIVE_API_NAME = get_env_var("VNAI_DRIVE_API_NAME", "api_edu_share")
 VNAI_DRIVE_API_KEY = get_env_var("VNAI_DRIVE_API_KEY", "9d_live_cvdiyshE_-XUasvP99t7s0fQSEaTwjIpmrCAnJ9GtPg")
@@ -45,6 +48,17 @@ VNAI_DRIVE_FOLDER_ID = get_env_var("VNAI_DRIVE_FOLDER_ID", "")
 # Cache endpoint upload đã kiểm tra thành công
 _CACHED_UPLOAD_URL: Optional[str] = None
 _CACHED_FOLDER_ID: Optional[str] = VNAI_DRIVE_FOLDER_ID or None
+_ASYNC_UPLOAD_SEMS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _get_async_upload_sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _ASYNC_UPLOAD_SEMS.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        _ASYNC_UPLOAD_SEMS[loop] = sem
+    return sem
+
 
 def get_auth_headers() -> Dict[str, str]:
     """Tạo headers chứa API Key xác thực Bearer Token"""
@@ -53,6 +67,7 @@ def get_auth_headers() -> Dict[str, str]:
         "Authorization": f"Bearer {api_key}",
         "User-Agent": f"EduShare-Client/{VNAI_DRIVE_API_NAME}"
     }
+
 
 def _build_multipart_payload(
     files_meta_json: str,
@@ -79,7 +94,6 @@ def _build_multipart_payload(
     parts.append(files_meta_json.encode("utf-8"))
 
     # 2. Phần tệp nhị phân (file-0)
-    # Rút trích tên file ASCII an toàn cho phần MIME header
     ext = os.path.splitext(filename)[1]
     base = os.path.splitext(filename)[0]
     safe_base = re.sub(r'[^a-zA-Z0-9_-]', '_', base)
@@ -101,75 +115,17 @@ def _build_multipart_payload(
     content_type = f"multipart/form-data; boundary={boundary}"
     return body, content_type
 
-def get_or_create_edushare_folder() -> Optional[str]:
-    """
-    Tra cứu hoặc tạo thư mục 'edushare' trên drive.vn-ai.cloud nếu API Key hỗ trợ.
-    Nếu API Key chỉ có scope files:upload, sẽ trả về VNAI_DRIVE_FOLDER_ID nếu có.
-    """
-    global _CACHED_FOLDER_ID
-    if _CACHED_FOLDER_ID:
-        return _CACHED_FOLDER_ID
 
-    folder_name = get_env_var("VNAI_DRIVE_FOLDER", "edushare")
-    base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
-    headers = get_auth_headers()
-
-    # Thử gọi API tìm thư mục
-    try:
-        req_url = f"{base_url}/folders"
-        req = urllib.request.Request(req_url, headers=headers, method="GET")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            folders = data.get("folders", []) if isinstance(data, dict) else []
-            for f in folders:
-                if f.get("name") == folder_name:
-                    _CACHED_FOLDER_ID = f.get("id")
-                    print(f"[VNAI Drive]: Đã tìm thấy thư mục '{folder_name}' (ID: {_CACHED_FOLDER_ID})")
-                    return _CACHED_FOLDER_ID
-    except Exception as e:
-        # Scope files:upload có thể không có quyền đọc danh sách folders
-        pass
-
-    # Thử tạo thư mục nếu chưa có
-    try:
-        req_url = f"{base_url}/folders"
-        payload = json.dumps({"name": folder_name, "parentId": None}).encode("utf-8")
-        req_headers = dict(headers)
-        req_headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(req_url, data=payload, headers=req_headers, method="POST")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            folder_id = data.get("id") or (data.get("folder") or {}).get("id")
-            if folder_id:
-                _CACHED_FOLDER_ID = folder_id
-                print(f"[VNAI Drive]: Đã tạo mới thư mục '{folder_name}' (ID: {_CACHED_FOLDER_ID})")
-                return _CACHED_FOLDER_ID
-    except Exception:
-        pass
-
-    return _CACHED_FOLDER_ID
-
-def upload_to_vnai_drive(
+def _prepare_upload_request(
     file_bytes: bytes,
     filename: str,
-    mime_type: str = "application/pdf",
-    folder_id: Optional[str] = None
-) -> Optional[Dict[str, Any]]:
-    """
-    Tải file nhị phân lên drive.vn-ai.cloud (HCDrive) vào thư mục edushare.
-    Trả về dict chứa thông tin file: id, providerFileId, name, sizeBytes, v.v.
-    """
-    global _CACHED_UPLOAD_URL
-    api_key = get_env_var("VNAI_DRIVE_API_KEY", VNAI_DRIVE_API_KEY)
-    if not api_key:
-        print("[VNAI Drive Warn]: Chưa cấu hình VNAI_DRIVE_API_KEY")
-        return None
-
+    mime_type: str,
+    target_folder_id: Optional[str]
+) -> Tuple[List[str], Dict[str, str], bytes]:
+    """Chuẩn bị URL ứng viên, headers và payload RFC 7578 cho upload HCDrive."""
     base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
-    target_folder_id = folder_id or get_or_create_edushare_folder()
-
     field_name = "file-0"
-    file_meta_item = {
+    file_meta_item: Dict[str, Any] = {
         "fieldName": field_name,
         "fileName": filename,
         "mimeType": mime_type or "application/octet-stream",
@@ -191,8 +147,7 @@ def upload_to_vnai_drive(
     headers["Content-Type"] = content_type
     headers["Content-Length"] = str(len(body))
 
-    # Danh sách endpoint upload theo chuẩn HCDrive docs (chỉ dùng các endpoint cho phép API Key files:upload)
-    candidate_urls = []
+    candidate_urls: List[str] = []
     if _CACHED_UPLOAD_URL:
         candidate_urls.append(_CACHED_UPLOAD_URL)
     clean_base = base_url.rstrip("/")
@@ -204,63 +159,378 @@ def upload_to_vnai_drive(
         endpoint_v1,
         "https://drive.vn-ai.cloud/api/v1/uploads"
     ])
-    # Loại bỏ URL trùng lặp nhưng giữ nguyên thứ tự
     seen = set()
     candidate_urls = [u for u in candidate_urls if not (u in seen or seen.add(u))]
+    return candidate_urls, headers, body
+
+
+def _parse_upload_success(
+    upload_url: str,
+    data: Dict[str, Any],
+    filename: str,
+    mime_type: str,
+    file_size_len: int
+) -> Optional[Dict[str, Any]]:
+    """Phân tích JSON phản hồi từ HCDrive sau khi upload thành công."""
+    global _CACHED_UPLOAD_URL
+    files_res = data.get("files", [])
+    if files_res and len(files_res) > 0:
+        file_info = files_res[0]
+        _CACHED_UPLOAD_URL = upload_url
+        file_id = file_info.get("id")
+        provider_file_id = file_info.get("providerFileId")
+        print(f"[VNAI Drive Success]: Đã upload '{filename}' lên edushare -> ID: {file_id}, ProviderID: {provider_file_id}")
+        return {
+            "status": "success",
+            "file_id": file_id,
+            "provider_file_id": provider_file_id,
+            "name": file_info.get("name", filename),
+            "size_bytes": file_info.get("sizeBytes", file_size_len),
+            "mime_type": file_info.get("mimeType", mime_type),
+            "folder_id": file_info.get("folderId"),
+            "created_at": file_info.get("createdAt"),
+            "raw_info": file_info
+        }
+    return None
+
+
+def _match_folder_id_from_list(data: Any, folder_name: str) -> Optional[str]:
+    folders = data.get("folders", []) if isinstance(data, dict) else []
+    for f in folders:
+        if f.get("name") == folder_name:
+            return f.get("id")
+    return None
+
+
+def _build_download_candidates(file_id: str, provider_file_id: Optional[str]) -> Tuple[List[str], List[str]]:
+    base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
+    api_urls = [
+        f"{base_url}/files/{file_id}/download",
+        f"https://drive.vn-ai.cloud/api/files/{file_id}/download"
+    ]
+    seen = set()
+    api_urls = [u for u in api_urls if not (u in seen or seen.add(u))]
+
+    cdn_urls: List[str] = []
+    if provider_file_id:
+        cdn_urls = [
+            f"https://drive.google.com/uc?export=download&id={provider_file_id}",
+            f"https://lh3.googleusercontent.com/d/{provider_file_id}"
+        ]
+    return api_urls, cdn_urls
+
+
+def _is_valid_cdn_payload(content: bytes, mime: str = "") -> bool:
+    if not content:
+        return False
+    mime_lower = (mime or "").lower()
+    head_lower = content[:500].lstrip().lower()
+    if "text/html" in mime_lower:
+        return False
+    if head_lower.startswith(b"<!doctype html") or head_lower.startswith(b"<html") or (b"<html" in head_lower and (b"google" in head_lower or b"accounts" in head_lower)):
+        return False
+    return True
+
+
+# ==================== PHIÊN BẢN ASYNC NON-BLOCKING (HTTPX ASYNCCLIENT) ====================
+
+async def get_or_create_edushare_folder_async() -> Optional[str]:
+    """Tra cứu hoặc tạo thư mục 'edushare' trên drive.vn-ai.cloud bất đồng bộ qua httpx."""
+    global _CACHED_FOLDER_ID
+    if _CACHED_FOLDER_ID:
+        return _CACHED_FOLDER_ID
+
+    folder_name = get_env_var("VNAI_DRIVE_FOLDER", "edushare")
+    base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
+    headers = get_auth_headers()
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
+        try:
+            resp = await client.get(f"{base_url}/folders", headers=headers)
+            if resp.status_code == 200:
+                fid = _match_folder_id_from_list(resp.json(), folder_name)
+                if fid:
+                    _CACHED_FOLDER_ID = fid
+                    print(f"[VNAI Drive]: Đã tìm thấy thư mục '{folder_name}' (ID: {_CACHED_FOLDER_ID})")
+                    return _CACHED_FOLDER_ID
+        except Exception:
+            pass
+
+        try:
+            req_headers = dict(headers)
+            req_headers["Content-Type"] = "application/json"
+            resp = await client.post(
+                f"{base_url}/folders",
+                json={"name": folder_name, "parentId": None},
+                headers=req_headers
+            )
+            if resp.status_code in (200, 201):
+                data = resp.json()
+                folder_id = data.get("id") or (data.get("folder") or {}).get("id")
+                if folder_id:
+                    _CACHED_FOLDER_ID = folder_id
+                    print(f"[VNAI Drive]: Đã tạo mới thư mục '{folder_name}' (ID: {_CACHED_FOLDER_ID})")
+                    return _CACHED_FOLDER_ID
+        except Exception:
+            pass
+
+    return _CACHED_FOLDER_ID
+
+
+async def upload_to_vnai_drive_async(
+    file_bytes: bytes,
+    filename: str,
+    mime_type: str = "application/pdf",
+    folder_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """Tải file nhị phân lên drive.vn-ai.cloud (HCDrive) bất đồng bộ bằng httpx.AsyncClient."""
+    api_key = get_env_var("VNAI_DRIVE_API_KEY", VNAI_DRIVE_API_KEY)
+    if not api_key:
+        print("[VNAI Drive Warn]: Chưa cấu hình VNAI_DRIVE_API_KEY")
+        return None
+
+    async with _get_async_upload_sem():
+        target_folder_id = folder_id or await get_or_create_edushare_folder_async()
+        candidate_urls, headers, body = _prepare_upload_request(
+            file_bytes=file_bytes,
+            filename=filename,
+            mime_type=mime_type,
+            target_folder_id=target_folder_id
+        )
+
+        last_error = None
+        timeout = httpx.Timeout(60.0, connect=10.0)
+        backoff_delays = [1.5, 3.0, 5.0]
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for upload_url in candidate_urls:
+                for attempt in range(4):
+                    try:
+                        if attempt > 0:
+                            _, headers, body = _prepare_upload_request(
+                                file_bytes=file_bytes,
+                                filename=filename,
+                                mime_type=mime_type,
+                                target_folder_id=target_folder_id
+                            )
+                        resp = await client.post(upload_url, content=body, headers=headers)
+                        if 200 <= resp.status_code < 300:
+                            parsed = _parse_upload_success(upload_url, resp.json(), filename, mime_type, len(file_bytes))
+                            if parsed:
+                                return parsed
+                        else:
+                            last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
+                            if resp.status_code in (404, 405):
+                                break
+                            if resp.status_code in (400, 429, 500, 502, 503, 504) and attempt < 3:
+                                await asyncio.sleep(backoff_delays[attempt])
+                                continue
+                            print(f"[VNAI Drive Error] {upload_url} -> {last_error}")
+                            break
+                    except Exception as ex:
+                        last_error = str(ex)
+                        if attempt < 3:
+                            await asyncio.sleep(backoff_delays[attempt])
+                            continue
+                        break
+
+        print(f"[VNAI Drive Upload Failed]: {last_error}")
+        return None
+
+
+async def upload_file_path_to_vnai_drive_async(
+    file_path: str,
+    filename: str,
+    mime_type: str = "application/pdf",
+    folder_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """Đọc tệp từ đĩa trong worker thread và upload bất đồng bộ lên HCDrive."""
+    def _read_bytes() -> bytes:
+        with open(file_path, "rb") as f_in:
+            return f_in.read()
+
+    file_bytes = await asyncio.to_thread(_read_bytes)
+    if not file_bytes:
+        return None
+    return await upload_to_vnai_drive_async(
+        file_bytes=file_bytes,
+        filename=filename,
+        mime_type=mime_type,
+        folder_id=folder_id
+    )
+
+
+async def fetch_file_binary_async(file_id: str, provider_file_id: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
+    """Tải trực tiếp nội dung nhị phân từ HCDrive hoặc CDN bất đồng bộ qua httpx.AsyncClient."""
+    headers = get_auth_headers()
+    api_urls, cdn_urls = _build_download_candidates(file_id, provider_file_id)
+    timeout = httpx.Timeout(30.0, connect=10.0)
+
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        for dl_url in api_urls:
+            try:
+                resp = await client.get(dl_url, headers=headers)
+                if resp.status_code == 200 and resp.content:
+                    mime = resp.headers.get("Content-Type", "application/octet-stream")
+                    return resp.content, mime
+            except Exception:
+                pass
+
+        for cdn_url in cdn_urls:
+            try:
+                resp = await client.get(cdn_url, headers={"User-Agent": "Mozilla/5.0"})
+                mime = resp.headers.get("Content-Type", "application/octet-stream")
+                if resp.status_code == 200 and _is_valid_cdn_payload(resp.content, mime):
+                    return resp.content, mime
+            except Exception:
+                pass
+
+    return None
+
+
+async def delete_from_vnai_drive_async(file_id: str, provider_file_id: Optional[str] = None) -> bool:
+    """Xóa tệp khỏi drive.vn-ai.cloud bất đồng bộ qua httpx.AsyncClient."""
+    if not file_id:
+        return False
+
+    base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
+    headers = get_auth_headers()
+    del_urls = [
+        f"{base_url}/files/{file_id}",
+        f"https://drive.vn-ai.cloud/api/files/{file_id}"
+    ]
+    deleted = False
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0)) as client:
+        for u in del_urls:
+            try:
+                resp = await client.delete(u, headers=headers)
+                if resp.status_code in (200, 204):
+                    print(f"[VNAI Drive Delete]: Đã xóa file ID {file_id} trên drive.vn-ai.cloud")
+                    deleted = True
+                    break
+            except Exception:
+                pass
+
+        try:
+            perm_url = f"{base_url}/files/batch/permanent"
+            h = dict(headers)
+            h["Content-Type"] = "application/json"
+            await client.request("DELETE", perm_url, json={"fileIds": [file_id]}, headers=h)
+        except Exception:
+            pass
+
+    return deleted
+
+
+# ==================== PHIÊN BẢN ĐỒNG BỘ (HTTPX CLIENT) CHO WORKER NỀN ====================
+
+def get_or_create_edushare_folder() -> Optional[str]:
+    """
+    Tra cứu hoặc tạo thư mục 'edushare' trên drive.vn-ai.cloud nếu API Key hỗ trợ.
+    Nếu API Key chỉ có scope files:upload, sẽ trả về VNAI_DRIVE_FOLDER_ID nếu có.
+    """
+    global _CACHED_FOLDER_ID
+    if _CACHED_FOLDER_ID:
+        return _CACHED_FOLDER_ID
+
+    folder_name = get_env_var("VNAI_DRIVE_FOLDER", "edushare")
+    base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
+    headers = get_auth_headers()
+
+    with httpx.Client(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
+        try:
+            resp = client.get(f"{base_url}/folders", headers=headers)
+            if resp.status_code == 200:
+                fid = _match_folder_id_from_list(resp.json(), folder_name)
+                if fid:
+                    _CACHED_FOLDER_ID = fid
+                    print(f"[VNAI Drive]: Đã tìm thấy thư mục '{folder_name}' (ID: {_CACHED_FOLDER_ID})")
+                    return _CACHED_FOLDER_ID
+        except Exception:
+            pass
+
+        try:
+            req_headers = dict(headers)
+            req_headers["Content-Type"] = "application/json"
+            resp = client.post(
+                f"{base_url}/folders",
+                json={"name": folder_name, "parentId": None},
+                headers=req_headers
+            )
+            if resp.status_code in (200, 201):
+                data = resp.json()
+                folder_id = data.get("id") or (data.get("folder") or {}).get("id")
+                if folder_id:
+                    _CACHED_FOLDER_ID = folder_id
+                    print(f"[VNAI Drive]: Đã tạo mới thư mục '{folder_name}' (ID: {_CACHED_FOLDER_ID})")
+                    return _CACHED_FOLDER_ID
+        except Exception:
+            pass
+
+    return _CACHED_FOLDER_ID
+
+
+def upload_to_vnai_drive(
+    file_bytes: bytes,
+    filename: str,
+    mime_type: str = "application/pdf",
+    folder_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """
+    Tải file nhị phân lên drive.vn-ai.cloud (HCDrive) vào thư mục edushare.
+    Trả về dict chứa thông tin file: id, providerFileId, name, sizeBytes, v.v.
+    """
+    api_key = get_env_var("VNAI_DRIVE_API_KEY", VNAI_DRIVE_API_KEY)
+    if not api_key:
+        print("[VNAI Drive Warn]: Chưa cấu hình VNAI_DRIVE_API_KEY")
+        return None
+
+    target_folder_id = folder_id or get_or_create_edushare_folder()
+    candidate_urls, headers, body = _prepare_upload_request(
+        file_bytes=file_bytes,
+        filename=filename,
+        mime_type=mime_type,
+        target_folder_id=target_folder_id
+    )
 
     last_error = None
-    for upload_url in candidate_urls:
-        # Thử tối đa 2 lần cho endpoint upload
-        for attempt in range(2):
-            try:
-                req = urllib.request.Request(upload_url, data=body, headers=headers, method="POST")
-                with urllib.request.urlopen(req, timeout=35) as resp:
-                    resp_data = resp.read().decode("utf-8")
-                    data = json.loads(resp_data)
-                    files_res = data.get("files", [])
-                    if files_res and len(files_res) > 0:
-                        file_info = files_res[0]
-                        _CACHED_UPLOAD_URL = upload_url
-                        file_id = file_info.get("id")
-                        provider_file_id = file_info.get("providerFileId")
-                        print(f"[VNAI Drive Success]: Đã upload '{filename}' lên edushare -> ID: {file_id}, ProviderID: {provider_file_id}")
-                        return {
-                            "status": "success",
-                            "file_id": file_id,
-                            "provider_file_id": provider_file_id,
-                            "name": file_info.get("name", filename),
-                            "size_bytes": file_info.get("sizeBytes", len(file_bytes)),
-                            "mime_type": file_info.get("mimeType", mime_type),
-                            "folder_id": file_info.get("folderId"),
-                            "created_at": file_info.get("createdAt"),
-                            "raw_info": file_info
-                        }
-            except urllib.error.HTTPError as he:
-                err_body = ""
+    timeout = httpx.Timeout(60.0, connect=10.0)
+    backoff_delays = [1.5, 3.0, 5.0]
+    with httpx.Client(timeout=timeout) as client:
+        for upload_url in candidate_urls:
+            for attempt in range(4):
                 try:
-                    err_body = he.read().decode("utf-8")
-                except Exception:
-                    pass
-                last_error = f"HTTP {he.code}: {he.reason} - {err_body}"
-                if he.code in (404, 405):
-                    # Endpoint không tồn tại trên server, thử endpoint kế tiếp
+                    if attempt > 0:
+                        _, headers, body = _prepare_upload_request(
+                            file_bytes=file_bytes,
+                            filename=filename,
+                            mime_type=mime_type,
+                            target_folder_id=target_folder_id
+                        )
+                    resp = client.post(upload_url, content=body, headers=headers)
+                    if 200 <= resp.status_code < 300:
+                        parsed = _parse_upload_success(upload_url, resp.json(), filename, mime_type, len(file_bytes))
+                        if parsed:
+                            return parsed
+                    else:
+                        last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
+                        if resp.status_code in (404, 405):
+                            break
+                        if resp.status_code in (400, 429, 500, 502, 503, 504) and attempt < 3:
+                            time.sleep(backoff_delays[attempt])
+                            continue
+                        print(f"[VNAI Drive Error] {upload_url} -> {last_error}")
+                        break
+                except Exception as ex:
+                    last_error = str(ex)
+                    if attempt < 3:
+                        time.sleep(backoff_delays[attempt])
+                        continue
                     break
-                elif he.code == 400 and attempt == 0:
-                    # Nếu gặp 400 lần 1, đợi 1.2s rồi thử lại
-                    time.sleep(1.2)
-                    continue
-                else:
-                    print(f"[VNAI Drive Error] {upload_url} -> {last_error}")
-                    break
-            except Exception as ex:
-                last_error = str(ex)
-                if attempt == 0:
-                    time.sleep(1.0)
-                    continue
-                break
 
     print(f"[VNAI Drive Upload Failed]: {last_error}")
     return None
+
 
 def fetch_file_binary(file_id: str, provider_file_id: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
     """
@@ -269,44 +539,31 @@ def fetch_file_binary(file_id: str, provider_file_id: Optional[str] = None) -> O
     hay mở trang web edushare/hcdrive).
     Trả về: (bytes, mime_type)
     """
-    base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
     headers = get_auth_headers()
+    api_urls, cdn_urls = _build_download_candidates(file_id, provider_file_id)
+    timeout = httpx.Timeout(30.0, connect=10.0)
 
-    # Cách 1: Tải trực tiếp từ HCDrive API /files/{id}/download
-    download_urls = [
-        f"{base_url}/files/{file_id}/download",
-        f"https://drive.vn-ai.cloud/api/files/{file_id}/download"
-    ]
-    for dl_url in download_urls:
-        try:
-            req = urllib.request.Request(dl_url, headers=headers, method="GET")
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                content = resp.read()
-                mime = resp.headers.get("Content-Type", "application/octet-stream")
-                if content and len(content) > 0:
-                    return content, mime
-        except Exception:
-            pass
+    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        for dl_url in api_urls:
+            try:
+                resp = client.get(dl_url, headers=headers)
+                if resp.status_code == 200 and resp.content:
+                    mime = resp.headers.get("Content-Type", "application/octet-stream")
+                    return resp.content, mime
+            except Exception:
+                pass
 
-    # Cách 2: Nếu có provider_file_id (Google Drive/S3 bên dưới của HCDrive), tải trực tiếp từ CDN
-    if provider_file_id:
-        cdn_urls = [
-            f"https://drive.google.com/uc?export=download&id={provider_file_id}",
-            f"https://lh3.googleusercontent.com/d/{provider_file_id}"
-        ]
         for cdn_url in cdn_urls:
             try:
-                req = urllib.request.Request(cdn_url, headers={"User-Agent": "Mozilla/5.0"}, method="GET")
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    content = resp.read()
-                    mime = resp.headers.get("Content-Type", "application/octet-stream")
-                    # Kiểm tra tránh trang xác nhận HTML của Google
-                    if content and not (b"<html" in content[:200] and b"Google Drive" in content[:500]):
-                        return content, mime
+                resp = client.get(cdn_url, headers={"User-Agent": "Mozilla/5.0"})
+                mime = resp.headers.get("Content-Type", "application/octet-stream")
+                if resp.status_code == 200 and _is_valid_cdn_payload(resp.content, mime):
+                    return resp.content, mime
             except Exception:
                 pass
 
     return None
+
 
 def delete_from_vnai_drive(file_id: str, provider_file_id: Optional[str] = None) -> bool:
     """
@@ -317,35 +574,29 @@ def delete_from_vnai_drive(file_id: str, provider_file_id: Optional[str] = None)
 
     base_url = get_env_var("VNAI_DRIVE_BASE_URL", VNAI_DRIVE_BASE_URL)
     headers = get_auth_headers()
-
-    # 1. Gọi API xóa tệp của HCDrive
     del_urls = [
         f"{base_url}/files/{file_id}",
         f"https://drive.vn-ai.cloud/api/files/{file_id}"
     ]
     deleted = False
-    for u in del_urls:
-        try:
-            req = urllib.request.Request(u, headers=headers, method="DELETE")
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                if resp.status in (200, 204):
+
+    with httpx.Client(timeout=httpx.Timeout(12.0, connect=5.0)) as client:
+        for u in del_urls:
+            try:
+                resp = client.delete(u, headers=headers)
+                if resp.status_code in (200, 204):
                     print(f"[VNAI Drive Delete]: Đã xóa file ID {file_id} trên drive.vn-ai.cloud")
                     deleted = True
                     break
-        except Exception as ex:
-            # Tiếp tục thử endpoint khác hoặc dọn dẹp thường
-            pass
+            except Exception:
+                pass
 
-    # 2. Xóa vĩnh viễn (Permanent Delete) nếu nằm trong thùng rác
-    try:
-        perm_url = f"{base_url}/files/batch/permanent"
-        payload = json.dumps({"fileIds": [file_id]}).encode("utf-8")
-        h = dict(headers)
-        h["Content-Type"] = "application/json"
-        req = urllib.request.Request(perm_url, data=payload, headers=h, method="DELETE")
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        try:
+            perm_url = f"{base_url}/files/batch/permanent"
+            h = dict(headers)
+            h["Content-Type"] = "application/json"
+            client.request("DELETE", perm_url, json={"fileIds": [file_id]}, headers=h)
+        except Exception:
             pass
-    except Exception:
-        pass
 
     return deleted

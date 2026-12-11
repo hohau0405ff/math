@@ -17,11 +17,21 @@ error_reporting(E_ALL & ~E_NOTICE & ~E_WARNING);
 ini_set('display_errors', '0');
 
 // ==============================================================================
-// 1. CẤU HÌNH HEADERS & CORS (HỖ TRỢ CROSS-ORIGIN CHO WEB TĨNH)
+// 1. CẤU HÌNH HEADERS & CORS (HỖ TRỢ CROSS-ORIGIN AN TOÀN)
 // ==============================================================================
-header('Access-Control-Allow-Origin: *');
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+$allowedOrigins = ['https://edushare.vn-ai.cloud', 'https://math.vn-ai.cloud', 'http://127.0.0.1:11111', 'http://localhost:11111'];
+if (in_array($origin, $allowedOrigins, true) || preg_match('#^https?://(?:localhost|127\.0\.0\.1)(?::\d+)?$#', $origin)) {
+    header("Access-Control-Allow-Origin: {$origin}");
+    header('Access-Control-Allow-Credentials: true');
+} else {
+    header('Access-Control-Allow-Origin: *');
+}
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-EduShare-Auth-Url');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: SAMEORIGIN');
+header('Referrer-Policy: strict-origin-when-cross-origin');
 
 // Xử lý Preflight Request (OPTIONS)
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -198,23 +208,26 @@ if ($endpoint === '/api/auth/login' && $method === 'POST') {
     }
 
     // Danh sách URL máy chủ EduShare (Server 2):
-    // Ưu tiên biến môi trường > customAuthUrl (chỉ nhận host an toàn) > IP nội bộ 192.168.1.240:5500 > tên miền EduShare
+    // Ưu tiên biến môi trường > customAuthUrl (đã qua whitelist kiểm duyệt) > IP nội bộ 192.168.1.240:5500 > tên miền EduShare
     $candidateUrls = [];
     $envUrl = getenv('EDUSHARE_AUTH_URL');
     if (!empty($envUrl)) {
         $candidateUrls[] = $envUrl;
     }
-    // Chỉ chấp nhận customAuthUrl nếu thuộc whitelist host an toàn và trỏ tới /api/login (chống SSRF & đánh cắp mật khẩu)
+
+    // Kiểm tra và lọc an toàn customAuthUrl chống SSRF (Vá Lỗ hổng 6)
     if (!empty($customAuthUrl)) {
         $parsed = parse_url($customAuthUrl);
         $host = strtolower($parsed['host'] ?? '');
-        $path = $parsed['path'] ?? '';
-        $allowedHosts = ['edushare.vn-ai.cloud', 'math.vn-ai.cloud', '192.168.1.240', 'localhost', '127.0.0.1'];
-        if (in_array($host, $allowedHosts, true) && str_ends_with($path, '/api/login')) {
+        $scheme = strtolower($parsed['scheme'] ?? '');
+        $allowedHosts = ['edushare.vn-ai.cloud', 'math.vn-ai.cloud', 'localhost', '127.0.0.1', '192.168.1.240'];
+        $isHostAllowed = in_array($host, $allowedHosts) || (strlen($host) > 12 && substr($host, -12) === '.vn-ai.cloud');
+        $isSchemeAllowed = in_array($scheme, ['http', 'https']);
+
+        if ($isHostAllowed && $isSchemeAllowed) {
             $candidateUrls[] = $customAuthUrl;
         }
     }
-    $candidateUrls[] = 'http://192.168.1.240:5500/api/login';
     $candidateUrls[] = 'https://edushare.vn-ai.cloud/api/login';
     $candidateUrls = array_values(array_unique($candidateUrls));
 
@@ -239,8 +252,17 @@ if ($endpoint === '/api/auth/login' && $method === 'POST') {
         ]);
         curl_setopt($ch, CURLOPT_TIMEOUT, 6);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+
+        // Bật xác thực SSL nghiêm ngặt cho tên miền ngoài / HTTPS, chỉ nới lỏng cho IP cục bộ nội bộ (Vá Lỗ hổng 6)
+        $parsedHost = parse_url($url, PHP_URL_HOST);
+        $isLocal = in_array($parsedHost, ['localhost', '127.0.0.1', '192.168.1.240']);
+        if ($isLocal) {
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        } else {
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+        }
 
         $res = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -313,14 +335,21 @@ if ($endpoint === '/api/projects/save' && $method === 'POST') {
 
     $now = date('c');
 
+    $isUpdate = false;
     try {
         // Kiểm tra xem bài vẽ đã tồn tại chưa
-        $stmtCheck = $pdo->prepare("SELECT id, created_at FROM projects WHERE id = :id");
+        $stmtCheck = $pdo->prepare("SELECT id, user_id, created_at FROM projects WHERE id = :id");
         $stmtCheck->execute([':id' => $projectId]);
         $existing = $stmtCheck->fetch();
 
         if ($existing) {
-            // Cập nhật bản vẽ đã có
+            if ($existing['user_id'] !== $userId) {
+                sendResponse(403, [
+                    'status' => 'error',
+                    'message' => 'Bạn không có quyền ghi đè bản vẽ của người dùng khác. Vui lòng chọn "Lưu thành bản mới".'
+                ]);
+            }
+            // Cập nhật trực tiếp bản vẽ đang mở của chính người dùng
             $stmtUpdate = $pdo->prepare("
                 UPDATE projects
                 SET title = :title, app_type = :app_type, xml_data = :xml_data, updated_at = :updated_at
@@ -334,6 +363,7 @@ if ($endpoint === '/api/projects/save' && $method === 'POST') {
                 ':id' => $projectId,
                 ':user_id' => $userId
             ]);
+            $isUpdate = true;
         } else {
             // Thêm mới bản vẽ
             $stmtInsert = $pdo->prepare("
@@ -354,7 +384,10 @@ if ($endpoint === '/api/projects/save' && $method === 'POST') {
 
         sendResponse(200, [
             'status' => 'success',
-            'message' => 'Lưu bản vẽ lên tài khoản EduShare thành công!',
+            'isUpdate' => $isUpdate,
+            'message' => $isUpdate
+                ? 'Đã lưu đè thay đổi vào bản vẽ thành công!'
+                : 'Lưu bản vẽ mới lên tài khoản EduShare thành công!',
             'project' => [
                 'id' => $projectId,
                 'title' => $title,
@@ -886,13 +919,10 @@ if ($endpoint === '/api/projects/delete' && $method === 'POST') {
 // 10. API ROUTE 6: HEALTHCHECK / KIỂM TRA TRẠNG THÁI SERVER
 // ==============================================================================
 if ($endpoint === '/api/health' || $endpoint === '/api/status') {
-    $currentAuthUrl = getenv('EDUSHARE_AUTH_URL') ?: 'http://192.168.1.240:5500/api/login';
     sendResponse(200, [
         'status' => 'ok',
-        'service' => 'GeoChalk PHP Backend',
-        'engine' => 'PHP ' . PHP_VERSION,
-        'database' => 'SQLite (geochalk.db)',
-        'auth_target' => $currentAuthUrl,
+        'service' => 'GeoChalk Backend',
+        'database' => 'SQLite',
         'time' => date('c')
     ]);
 }

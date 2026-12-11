@@ -45,7 +45,9 @@ Toàn bộ các phân hệ đã được cấu hình và vận hành độc lậ
 | **2** | **🔢 SMT Calculator** | [math.vn-ai.cloud/smt/index.html](https://math.vn-ai.cloud/smt/index.html) | Giả lập máy tính khoa học bỏ túi (Casio / Vinacal 680EX) đầy đủ tính năng giải PT, ma trận, số phức | PWA, JavaScript Canvas, MathEngine |
 | **3** | **📐 Hình Học 2D** | [math.vn-ai.cloud/toan/hh2D.html](https://math.vn-ai.cloud/toan/hh2D.html) | Bảng vẽ minh họa định lý hình học phẳng nhanh, đo góc, diện tích và dựng tiếp tuyến | Canvas API, GeoGebra 2D Engine |
 | **4** | **📖 Tài Liệu Tổng Hợp** | [math.vn-ai.cloud/toan/tailieutonghop.html](https://math.vn-ai.cloud/toan/tailieutonghop.html) | Tra cứu nhanh định lý, bảng công thức Toán THPT (Lớp 10, 11, 12), kho tệp PDF phân loại | Responsive Reader, PDF.js |
-| **5** | **📚 EduShare Platform** | [edushare.vn-ai.cloud](https://edushare.vn-ai.cloud/) | Cổng lưu trữ tài liệu, ngân hàng đề thi thử, diễn đàn hỏi đáp và trao đổi học tập | Python FastAPI, SQLite, Cloud Drive API |
+| **5** | **📚 EduShare Platform** | [edushare.vn-ai.cloud](https://edushare.vn-ai.cloud/) | Cổng lưu trữ tài liệu, ngân hàng đề thi thử, diễn đàn hỏi đáp và trao đổi học tập | Python FastAPI, MariaDB, Redis, Cloud Drive API |
+| **6** | **🤖 EDU AI** | [eduAI.vn-ai.cloud](https://eduai.vn-ai.cloud/) | Trợ lý AI học tập & giải toán: phân tích đề, gợi ý hướng giải từng bước | Node.js, WebSocket, AI API |
+| **7** | **📋 EDU BOARD** | [eduboard.vn-ai.cloud](https://eduboard.vn-ai.cloud/) | Bảng trắng tương tác tích hợp GeoChalk & máy tính Vinacal 680EX, phục vụ dạy học trực tuyến | Node.js, WebSocket, Canvas |
 
 ---
 
@@ -110,6 +112,16 @@ Hệ thống được thiết kế theo mô hình **Tách biệt Máy chủ Tĩn
 - Quản lý và chia sẻ đề thi giữa kỳ, cuối kỳ, đề thi thử tốt nghiệp THPT Quốc gia có lời giải chi tiết.
 - Hệ thống diễn đàn mở cho phép học sinh đặt câu hỏi và giáo viên giải đáp.
 - Hỗ trợ xem trước tài liệu đa định dạng (PDF, DOCX, Hình ảnh).
+- Chat nhóm thời gian thực qua WebSocket, ghim/đánh dấu tin nhắn, xác thực Gmail OTP an toàn.
+- Cơ sở dữ liệu MariaDB 11 (đã di trú từ SQLite), Redis Cache, kiểm thử bảo mật tự động 8 hạng mục.
+
+### 3.6. 🤖 EDU AI - Trợ Lý Giải Toán
+- Trợ lý học tập thông minh hỗ trợ phân tích đề toán, gợi ý hướng giải từng bước.
+- Sử dụng AI API để giải thích kiến thức theo nhu cầu của học sinh.
+
+### 3.7. 📋 EDU BOARD - Bảng Trắng Tương Tác
+- Không gian bảng trắng trực tuyến phục vụ trình bày và dạy học trực tuyến (hỗ trợ hội nghị Jitsi).
+- Tích hợp GeoChalk cho hình học và máy tính Vinacal 680EX kiểm chứng tính toán ngay trên bảng.
 
 ---
 
@@ -138,14 +150,19 @@ svmath/
 │       ├── hh2D.html                  # Bảng vẽ 2D
 │       └── tailieutonghop.html        # Trang tra cứu tài liệu & công thức
 │
-└── Động/share_tailieu/                # PHÂN HỆ ĐỘNG EDUSHARE
-    ├── server.py                      # FastAPI App (Cổng dịch vụ 5500)
-    ├── server.js                      # NodeJS Server (tuỳ chọn)
-    ├── Dockerfile                     # Đóng gói Docker backend EduShare
-    ├── docker-compose.yml             # Khởi chạy EduShare Container
-    ├── requirements.txt               # Thư viện Python phụ thuộc
-    ├── .env.example                   # Cấu hình mẫu biến môi trường
-    └── uploads/                       # Thư mục lưu trữ tài liệu tải lên
+└── Động/                              # PHÂN HỆ ĐỘNG (BACKEND)
+    ├── share_tailieu/                 # EduShare - nền tảng học liệu & thảo luận
+    │   ├── main.py                    # FastAPI App (Cổng dịch vụ 5500, MariaDB, WebSocket)
+    │   ├── app.js / index.html        # Giao diện EduShare SPA
+    │   ├── Dockerfile                 # Đóng gói Docker backend EduShare
+    │   ├── docker-compose.yml         # Khởi chạy FastAPI + MariaDB + Redis
+    │   ├── test_realtime.py           # Kiểm thử tự động WebSocket & cache
+    │   ├── test_security.py           # Kiểm thử tự động 8 hạng mục bảo mật
+    │   ├── vnai_drive.py              # Module đồng bộ đám mây HCDrive
+    │   ├── frontend/                  # Gói giao diện frontend EduShare
+    │   ├── jitsi/                     # Cấu hình hội nghị trực tuyến Jitsi
+    │   ├── edu ai/                    # Phân hệ EDU AI - trợ lý giải toán (Node.js)
+    │   └── edu board/                 # Phân hệ EDU BOARD - bảng trắng tương tác (Node.js)
 ```
 
 ---
@@ -250,6 +267,9 @@ GEOCHALK_URL=https://math.vn-ai.cloud/geochalk/geochalk.html
 - [x] Tích hợp bộ công cụ GeoChalk bảng kỹ thuật 4 trong 1.
 - [x] Tối ưu hóa bộ nhớ đệm LocalStorage tự động lưu bài vẽ.
 - [x] Đồng bộ phân hệ máy tính khoa học PWA hỗ trợ đa nền tảng.
+- [x] Chuyển đổi EduShare sang MariaDB 11, di trú dữ liệu tự động không mất dữ liệu.
+- [x] Khắc phục 8 lỗ hổng bảo mật (PBKDF2, OTP server-side, chống XSS/SSRF/BOLA-IDOR).
+- [x] Bổ sung 2 phân hệ EDU AI (trợ lý giải toán) và EDU BOARD (bảng trắng tích hợp).
 - [ ] Tích hợp tính năng AI nhận diện đề toán qua hình ảnh (LaTeX OCR).
 - [ ] Xuất file hình vẽ động 3D sang định dạng nhúng WebGL và tệp in 3D (.STL).
 - [ ] Nâng cấp ngân hàng đề thi trắc nghiệm chấm điểm tự động trên EduShare.

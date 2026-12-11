@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#4f46e5" />
+  <title>Gia Sư AI — Giải bài tập thông minh</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- KaTeX for math & chemistry formulas -->
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+    crossorigin="anonymous"
+  />
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+    crossorigin="anonymous"
+  ></script>
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+    crossorigin="anonymous"
+  ></script>
+
+  <!-- Marked for Markdown rendering -->
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"
+    crossorigin="anonymous"
+  ></script>
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile Drawer Backdrop -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+    <!-- Sidebar (History & Navigation) -->
+    <aside id="sidebar" class="sidebar" aria-label="Lịch sử giải bài">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M12 3L2 8l10 5 10-5-10-5z" />
+              <path d="M6 10.5v5.5c0 1.66 2.69 3 6 3s6-1.34 6-3v-5.5" />
+              <path d="M22 10v5" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">Gia Sư AI</span>
+            <span class="brand-sub">Gauth-style • Gemini</span>
+          </div>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn mobile-only" aria-label="Đóng menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6L6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="newChatBtn" class="btn-new-chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>Giải bài tập mới</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section-label">
+        <span>Lịch sử gần đây</span>
+        <button id="clearHistoryBtn" class="text-btn" title="Xóa toàn bộ lịch sử">Xóa hết</button>
+      </div>
+
+      <div id="historyList" class="history-list" role="list">
+        <!-- Populated dynamically -->
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="openSettingsSidebarBtn" class="sidebar-footer-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>Cài đặt API &amp; Prompt</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <!-- Top Navigation Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="openSidebarBtn" class="icon-btn mobile-only" aria-label="Mở lịch sử">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 6h18M3 12h18M3 18h18" />
+            </svg>
+          </button>
+          <div class="topbar-title-group">
+            <h1 class="topbar-title">Gia Sư AI</h1>
+            <span id="activeSubjectBadge" class="subject-badge">Tự động</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="provider-model-pill" title="Chọn nhà cung cấp &amp; model AI">
+            <span class="status-dot" id="apiStatusDot"></span>
+            <select id="quickProviderSelect" class="provider-select" aria-label="Chọn chuẩn API">
+              <option value="gemini">Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Claude</option>
+            </select>
+            <span class="pill-divider" aria-hidden="true"></span>
+            <select id="quickModelSelect" class="model-select" aria-label="Chọn model AI">
+              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+            </select>
+          </div>
+
+          <button id="mobileNewChatBtn" class="icon-btn mobile-only" title="Bài mới" aria-label="Bài mới">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+
+          <button id="themeToggleBtn" class="icon-btn" title="Đổi giao diện Sáng/Tối" aria-label="Đổi giao diện">
+            <svg id="themeIconSun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="5" />
+              <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+            </svg>
+            <svg id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </button>
+
+          <button id="openSettingsBtn" class="icon-btn" title="Cài đặt API &amp; Prompt" aria-label="Cài đặt">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Chat / Solution Feed -->
+      <section id="chatContainer" class="chat-container" aria-live="polite">
+        <div id="welcomeView" class="welcome-view">
+          <div class="welcome-badge">✨ Chụp ảnh hoặc nhập đề bài</div>
+          <h2 class="welcome-title">Giải bài tập từng bước siêu dễ hiểu</h2>
+          <p class="welcome-desc">
+            Hỗ trợ Toán, Lý, Hóa, Sinh, Anh, Văn, Sử, Địa, Tin học với công thức LaTeX chuẩn xác và lời giải theo cấu trúc 3 phần rõ ràng.
+          </p>
+
+          <div class="quick-capture-cards">
+            <button type="button" id="welcomeCameraBtn" class="capture-card primary">
+              <span class="capture-icon">📷</span>
+              <span class="capture-label">Chụp ảnh đề bài</span>
+              <span class="capture-sub">Mở camera điện thoại</span>
+            </button>
+            <button type="button" id="welcomeUploadBtn" class="capture-card">
+              <span class="capture-icon">🖼️</span>
+              <span class="capture-label">Tải ảnh lên</span>
+              <span class="capture-sub">Chọn ảnh hoặc dán Ctrl+V</span>
+            </button>
+          </div>
+
+          <div class="samples-section">
+            <div class="samples-title">Hoặc thử nhanh một đề bài mẫu:</div>
+            <div class="samples-grid">
+              <button
+                type="button"
+                class="sample-card"
+                data-subject="Toán học"
+                data-prompt="Giải phương trình sau: $\frac{x + 1}{x - 2} + \frac{x - 1}{x + 2} = \frac{2(x^2 + 2)}{x^2 - 4}$"
+              >
+                <span class="sample-tag math">📐 Toán học</span>
+                <span class="sample-text">Giải phương trình chứa ẩn ở mẫu: (x+1)/(x-2) + (x-1)/(x+2) = ...</span>
+              </button>
+
+              <button
+                type="button"
+                class="sample-card"
+                data-subject="Vật lý"
+                data-prompt="Một ô tô đang chạy với vận tốc 54 km/h thì hãm phanh chuyển động chậm dần đều và dừng lại sau 10 giây. Tính gia tốc của xe và quãng đường xe đi được kể từ lúc hãm phanh đến khi dừng hẳn."
+              >
+                <span class="sample-tag physics">⚡ Vật lý</span>
+                <span class="sample-text">Ô tô chạy 54 km/h hãm phanh dừng sau 10s. Tính gia tốc và quãng đường...</span>
+              </button>
+
+              <button
+                type="button"
+                class="sample-card"
+                data-subject="Hóa học"
+                data-prompt="Cho 5,6 gam sắt (Fe) tác dụng hoàn toàn với dung dịch HCl dư. Viết phương trình hóa học và tính thể tích khí H2 thu được (ở đkc 25°C, 1 bar)."
+              >
+                <span class="sample-tag chem">🧪 Hóa học</span>
+                <span class="sample-text">Cho 5,6g Fe tác dụng dung dịch HCl dư. Tính thể tích khí H2 (đkc)...</span>
+              </button>
+
+              <button
+                type="button"
+                class="sample-card"
+                data-subject="Tiếng Anh"
+                data-prompt="Chọn đáp án đúng: By the time we arrived at the station, the train ______.&#10;A. has already left&#10;B. had already left&#10;C. already left&#10;D. was already leaving"
+              >
+                <span class="sample-tag english">🔤 Tiếng Anh</span>
+                <span class="sample-text">By the time we arrived at the station, the train ______. (A/B/C/D)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="messagesList" class="messages-list"></div>
+      </section>
+
+      <!-- Bottom Sticky Composer -->
+      <footer class="composer-wrapper">
+        <div class="subject-chips-bar" id="subjectChipsBar" role="tablist" aria-label="Chọn môn học">
+          <button type="button" class="subject-chip active" data-subject="Tự động">✨ Tự động</button>
+          <button type="button" class="subject-chip" data-subject="Toán học">📐 Toán</button>
+          <button type="button" class="subject-chip" data-subject="Vật lý">⚡ Vật lý</button>
+          <button type="button" class="subject-chip" data-subject="Hóa học">🧪 Hóa học</button>
+          <button type="button" class="subject-chip" data-subject="Sinh học">🧬 Sinh học</button>
+          <button type="button" class="subject-chip" data-subject="Tiếng Anh">🔤 Tiếng Anh</button>
+          <button type="button" class="subject-chip" data-subject="Ngữ văn">📖 Ngữ văn</button>
+          <button type="button" class="subject-chip" data-subject="Lịch sử">🏛️ Lịch sử</button>
+          <button type="button" class="subject-chip" data-subject="Địa lý">🌍 Địa lý</button>
+          <button type="button" class="subject-chip" data-subject="Tin học">💻 Tin học</button>
+        </div>
+
+        <div class="composer-box" id="composerBox">
+          <!-- Attached image previews -->
+          <div id="attachmentPreviewBar" class="attachment-preview-bar hidden"></div>
+
+          <div class="composer-input-row">
+            <div class="composer-tools">
+              <!-- Hidden file inputs -->
+              <input
+                type="file"
+                id="cameraInput"
+                accept="image/*"
+                capture="environment"
+                class="hidden"
+              />
+              <input
+                type="file"
+                id="imageInput"
+                accept="image/*"
+                multiple
+                class="hidden"
+              />
+
+              <button
+                type="button"
+                id="cameraBtn"
+                class="tool-btn"
+                title="Chụp ảnh đề bài"
+                aria-label="Chụp ảnh đề bài"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                  <circle cx="12" cy="13" r="4" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                id="uploadBtn"
+                class="tool-btn"
+                title="Tải ảnh đề bài lên"
+                aria-label="Tải ảnh đề bài lên"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                  <circle cx="8.5" cy="8.5" r="1.5" />
+                  <polyline points="21 15 16 10 5 21" />
+                </svg>
+              </button>
+            </div>
+
+            <textarea
+              id="promptInput"
+              rows="1"
+              placeholder="Nhập đề bài, dán ảnh (Ctrl+V) hoặc gửi ảnh bài tập..."
+              aria-label="Nhập câu hỏi hoặc đề bài"
+            ></textarea>
+
+            <button
+              type="button"
+              id="sendBtn"
+              class="send-btn"
+              title="Giải bài tập"
+              aria-label="Gửi đề bài"
+            >
+              <svg id="sendIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <line x1="22" y1="2" x2="11" y2="13" />
+                <polygon points="22 2 15 22 11 13 2 9 22 2" />
+              </svg>
+              <svg id="stopIcon" class="hidden" viewBox="0 0 24 24" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-overlay-card">
+      <div class="drop-icon">📷</div>
+      <div class="drop-title">Thả ảnh đề bài vào đây</div>
+      <div class="drop-sub">Hỗ trợ PNG, JPG, WEBP</div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">Cài đặt API &amp; Prompt</h2>
+        <button id="closeSettingsBtn" class="icon-btn" aria-label="Đóng cài đặt">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6L6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Chuẩn API đang cấu hình &amp; sử dụng</label>
+          <div class="provider-tabs" id="providerTabs" role="tablist">
+            <button type="button" class="provider-tab active" data-provider="gemini">✨ Google Gemini</button>
+            <button type="button" class="provider-tab" data-provider="openai">⚡ OpenAI-Compatible</button>
+            <button type="button" class="provider-tab" data-provider="anthropic">🧠 Claude Anthropic</button>
+          </div>
+        </div>
+
+        <div id="providerPresetsWrap" class="form-group hidden">
+          <label>Điền nhanh Base URL phổ biến</label>
+          <div class="preset-chips" id="providerPresets"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="providerBaseUrlInput">Base URL (Endpoint gốc)</label>
+          <input
+            type="text"
+            id="providerBaseUrlInput"
+            placeholder="https://generativelanguage.googleapis.com/v1beta"
+            autocomplete="off"
+          />
+          <p class="form-hint" id="baseUrlHint">
+            Ví dụ: OpenAI (https://api.openai.com/v1), OpenRouter (https://openrouter.ai/api/v1), Ollama (http://localhost:11434/v1) hoặc Anthropic (https://api.anthropic.com/v1).
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="apiKeyInput" id="apiKeyLabel">API Key</label>
+          <div class="input-with-action">
+            <input
+              type="password"
+              id="apiKeyInput"
+              placeholder="Nhập API Key cho nhà cung cấp này"
+              autocomplete="off"
+            />
+            <button type="button" id="toggleApiKeyVisBtn" class="btn-secondary small">Hiện</button>
+            <button type="button" id="resetApiKeyBtn" class="btn-secondary small">Mặc định</button>
+          </div>
+          <p class="form-hint" id="apiKeyHint">
+            Gemini đã cấu hình sẵn API key mặc định. OpenAI-Compatible hoặc Claude dùng API key riêng của bạn (hoặc để trống nếu chạy Ollama cục bộ).
+          </p>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="customModelInput">Model ID</label>
+            <div class="input-with-action">
+              <input type="text" id="customModelInput" placeholder="gemini-3.8-flash" />
+              <button type="button" id="refreshModelsBtn" class="btn-secondary small">Tải danh sách</button>
+            </div>
+            <p class="form-hint" id="modelStatusHint">
+              Nhấn "Tải danh sách" để lấy các model hỗ trợ từ endpoint hiện tại.
+            </p>
+          </div>
+
+          <div class="form-group">
+            <label for="maxTokensInput">Max Tokens (Độ dài tối đa)</label>
+            <input type="number" id="maxTokensInput" min="256" max="32768" step="256" value="4096" />
+            <p class="form-hint">Bắt buộc với Claude API; khuyến nghị 4096 cho lời giải chi tiết.</p>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="temperatureInput">Độ sáng tạo (Temperature): <span id="temperatureVal">0.2</span></label>
+          <input type="range" id="temperatureInput" min="0" max="1" step="0.1" value="0.2" />
+          <p class="form-hint">Khuyến nghị 0.1 – 0.3 để giải toán và khoa học chính xác.</p>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label for="systemPromptInput">Prompt hệ thống mặc định (System Instruction)</label>
+            <button type="button" id="resetPromptBtn" class="text-btn">Khôi phục mặc định</button>
+          </div>
+          <textarea id="systemPromptInput" rows="10" spellcheck="false"></textarea>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="cancelSettingsBtn" class="btn-secondary">Hủy</button>
+        <button type="button" id="saveSettingsBtn" class="btn-primary">Lưu cài đặt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightboxModal" class="lightbox-modal hidden" role="dialog" aria-modal="true">
+    <button id="closeLightboxBtn" class="lightbox-close" aria-label="Đóng ảnh">&times;</button>
+    <img id="lightboxImage" src="" alt="Xem phóng to đề bài" />
+  </div>
+
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script defer src="app.js"></script>
+</body>
+</html>

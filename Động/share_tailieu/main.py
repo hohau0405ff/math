@@ -25,9 +25,10 @@ import re
 import secrets
 import hashlib
 import hmac
+import asyncio
 import urllib.parse
 from uuid import uuid4
-from typing import Optional, List, Dict, Any, Set
+from typing import Optional, List, Dict, Any, Set, Tuple
 from datetime import datetime, timedelta
 import threading
 
@@ -40,13 +41,14 @@ if hasattr(sys.stderr, 'reconfigure'):
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, status, Query, WebSocket, WebSocketDisconnect, Response
+from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, status, Query, WebSocket, WebSocketDisconnect, Response, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from sqlalchemy import create_engine, Column, Integer, String, Text, Boolean, DateTime, text
+from sqlalchemy import create_engine, Column, Integer, String, Text, Boolean, DateTime, text, inspect
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from email.mime.text import MIMEText
@@ -58,6 +60,10 @@ from vnai_drive import (
     upload_to_vnai_drive,
     fetch_file_binary,
     delete_from_vnai_drive,
+    upload_to_vnai_drive_async,
+    upload_file_path_to_vnai_drive_async,
+    fetch_file_binary_async,
+    delete_from_vnai_drive_async,
     VNAI_DRIVE_FOLDER,
     VNAI_DRIVE_API_NAME
 )
@@ -74,9 +80,21 @@ SMTP_USER = os.environ.get("SMTP_USER", "hotrantrunghau951842@gmail.com")
 SMTP_PASS = os.environ.get("SMTP_PASS", "qtfzemasubiterqv").replace(" ", "")
 FROM_NAME = os.environ.get("FROM_NAME", "Ban Quản Trị EduShare")
 
-# ==================== 1. SQL DATABASE & MODELS ====================
-connect_args = {"check_same_thread": False} if "sqlite" in DATABASE_URL else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+# ==================== 1. SQL DATABASE & MODELS (MariaDB 11 / SQLite) ====================
+IS_MYSQL = DATABASE_URL.lower().startswith(("mysql", "mariadb"))
+LongText = Text().with_variant(LONGTEXT, "mysql", "mariadb")
+
+if IS_MYSQL:
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_recycle=3600,
+        pool_size=10,
+        max_overflow=20,
+    )
+else:
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -84,59 +102,60 @@ class DBUser(Base):
     __tablename__ = "users"
     id = Column(String(64), primary_key=True, index=True)
     email = Column(String(128), unique=True, index=True, nullable=False)
-    password = Column(String(128), nullable=False, default="123")
+    password = Column(String(256), nullable=False, default="123")
     name = Column(String(128), nullable=False)
     role = Column(String(32), default="user")
     is_system_admin = Column(Boolean, default=False)
     role_title = Column(String(128), nullable=True, default="Thành viên học tập")
-    avatar = Column(Text, nullable=True)
-    sub_info = Column(String(256), nullable=True, default="")
+    avatar = Column(LongText, nullable=True)
+    sub_info = Column(String(512), nullable=True, default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class DBRoom(Base):
     __tablename__ = "rooms"
-    id = Column(String(64), primary_key=True, index=True)
-    name = Column(String(128), nullable=False)
-    code = Column(String(32), unique=True, index=True, nullable=False)
+    id = Column(String(255), primary_key=True, index=True)
+    name = Column(String(255), nullable=False)
+    code = Column(String(64), unique=True, index=True, nullable=False)
     type = Column(String(32), default="study_group")  # "community" | "study_group" | "direct"
-    subject = Column(String(64), default="Chuyên đề chung")
+    subject = Column(String(128), default="Chuyên đề chung")
     owner_email = Column(String(128), nullable=True)
     require_approval = Column(Boolean, default=False)
     admin_only_chat = Column(Boolean, default=False)
-    members_json = Column(Text, default="[]")  # List of {"email": str, "role": "leader"|"coleader"|"member"}
-    pending_json = Column(Text, default="[]")  # List of emails awaiting approval
-    metadata_json = Column(Text, nullable=True)
+    members_json = Column(LongText, default="[]")  # List of {"email": str, "role": "leader"|"coleader"|"member"}
+    pending_json = Column(LongText, default="[]")  # List of emails awaiting approval
+    metadata_json = Column(LongText, nullable=True)
     pinned_message_id = Column(String(64), nullable=True)
-    pinned_message_ids = Column(Text, default="[]")
+    pinned_message_ids = Column(LongText, default="[]")
     blocked_by = Column(String(128), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class DBMessage(Base):
     __tablename__ = "messages"
     id = Column(String(64), primary_key=True, index=True)
-    room_id = Column(String(64), index=True, nullable=False)
+    room_id = Column(String(255), index=True, nullable=False)
     sender_id = Column(String(64), nullable=True)
     sender_email = Column(String(128), nullable=False)
     sender_name = Column(String(128), nullable=False)
-    sender_role = Column(String(64), default="Thành viên")
-    sender_avatar = Column(Text, nullable=True)
-    text = Column(Text, nullable=False, default="")
-    attachment_json = Column(Text, nullable=True)  # File metadata if any
-    reply_to_json = Column(Text, nullable=True)  # Quoted reply message metadata
+    sender_role = Column(String(128), default="Thành viên")
+    sender_avatar = Column(LongText, nullable=True)
+    text = Column(LongText, nullable=False, default="")
+    attachment_json = Column(LongText, nullable=True)  # File metadata if any
+    reply_to_json = Column(LongText, nullable=True)  # Quoted reply message metadata
     is_pinned = Column(Boolean, default=False)
-    reactions_json = Column(Text, default="[]")
-    deleted_for_json = Column(Text, default="[]")  # List of user emails who deleted this message for themselves
+    reactions_json = Column(LongText, default="[]")
+    deleted_for_json = Column(LongText, default="[]")  # List of user emails who deleted this message for themselves
+    starred_for_json = Column(LongText, default="[]")  # List of user emails who starred/bookmarked this message
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class DBDocument(Base):
     __tablename__ = "documents"
     doc_id = Column(String(64), primary_key=True, index=True)
-    title = Column(String(256), nullable=False)
+    title = Column(String(512), nullable=False)
     file_type = Column(String(32), default="pdf")
     file_size = Column(String(32), default="1.5 MB")
-    mime_type = Column(String(64), default="application/pdf")
-    file_base64 = Column(Text, nullable=True)
-    file_path = Column(String(256), nullable=True)
+    mime_type = Column(String(255), default="application/pdf")
+    file_base64 = Column(LongText, nullable=True)
+    file_path = Column(String(512), nullable=True)
     drive_file_id = Column(String(128), nullable=True)
     drive_url = Column(String(512), nullable=True)
     drive_download_url = Column(String(512), nullable=True)
@@ -144,8 +163,8 @@ class DBDocument(Base):
     vnai_provider_file_id = Column(String(128), nullable=True)
     uploader_name = Column(String(128), nullable=True)
     uploader_email = Column(String(128), nullable=True)
-    subject = Column(String(64), default="Chuyên đề chung")
-    room_id = Column(String(64), nullable=True)
+    subject = Column(String(128), default="Chuyên đề chung")
+    room_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class DBFriendship(Base):
@@ -154,7 +173,7 @@ class DBFriendship(Base):
     requester_email = Column(String(128), index=True, nullable=False)
     receiver_email = Column(String(128), index=True, nullable=False)
     status = Column(String(32), default="pending")  # "pending" | "accepted" | "rejected" | "blocked"
-    direct_room_id = Column(String(128), nullable=True)
+    direct_room_id = Column(String(255), nullable=True)
     blocked_by = Column(String(128), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -166,14 +185,27 @@ class DBPost(Base):
     author_email = Column(String(128), nullable=False)
     author_name = Column(String(128), nullable=False)
     author_role_title = Column(String(128), nullable=True)
-    avatar = Column(Text, nullable=True)
-    subject = Column(String(64), default="Chuyên đề chung")
-    content = Column(Text, nullable=False)
-    attachment_json = Column(Text, nullable=True)
-    likes_json = Column(Text, default="[]")  # list of emails who liked
-    comments_json = Column(Text, default="[]")  # list of comments
+    avatar = Column(LongText, nullable=True)
+    subject = Column(String(128), default="Chuyên đề chung")
+    content = Column(LongText, nullable=False)
+    attachment_json = Column(LongText, nullable=True)
+    likes_json = Column(LongText, default="[]")  # list of emails who liked
+    comments_json = Column(LongText, default="[]")  # list of comments
     shares_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+class DBBankAccount(Base):
+    """STK ngân hàng để gửi nhanh trong chat (mỗi user tự quản lý danh sách của mình)."""
+    __tablename__ = "bank_accounts"
+    id = Column(String(64), primary_key=True, index=True)
+    owner_email = Column(String(128), index=True, nullable=False)
+    bank_code = Column(String(32), nullable=False, default="other")
+    bank_name = Column(String(128), nullable=False)
+    account_number = Column(String(64), nullable=False)
+    account_holder = Column(String(128), nullable=False)
+    is_default = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 # ==================== SEED DATA CHUẨN ====================
 SEED_USERS = [
@@ -250,15 +282,51 @@ SEED_POSTS = [
     }
 ]
 
+def wait_for_db(max_wait_seconds: int = 60):
+    """Chờ MariaDB / SQL sẵn sàng trước khi khởi tạo schema và migration."""
+    deadline = time.time() + max_wait_seconds
+    last_err = None
+    while time.time() < deadline:
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return True
+        except Exception as exc:
+            last_err = exc
+            print(f"[DB Wait] Đang chờ cơ sở dữ liệu sẵn sàng: {exc}")
+            time.sleep(2)
+    raise RuntimeError(f"Không thể kết nối CSDL sau {max_wait_seconds}s: {last_err}")
+
+def _parse_sqlite_dt(val) -> Optional[datetime]:
+    if val is None or isinstance(val, datetime):
+        return val
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1]
+        return datetime.fromisoformat(s)
+    except Exception:
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(s, fmt)
+            except Exception:
+                continue
+    return datetime.utcnow()
+
 def ensure_schema_migrations():
-    """Tự động kiểm tra và thêm các cột mới vào DB nếu DB đã tồn tại từ trước"""
+    """Tự động kiểm tra và thêm các cột mới vào DB nếu DB đã tồn tại từ trước (tương thích MariaDB & SQLite)"""
     try:
         os.makedirs("uploads", exist_ok=True)
+        inspector = inspect(engine)
+        text_type = "LONGTEXT" if IS_MYSQL else "TEXT"
+        bool_type = "TINYINT(1) DEFAULT 0" if IS_MYSQL else "BOOLEAN DEFAULT 0"
+
         with engine.connect() as conn:
-            def add_col_if_missing(table_name, col_name, col_type):
+            def add_col_if_missing(table_name: str, col_name: str, col_type: str):
                 try:
-                    res = conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
-                    cols = [r[1] for r in res]
+                    cols = [c["name"] for c in inspector.get_columns(table_name)]
                     if col_name not in cols:
                         conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"))
                         conn.commit()
@@ -266,66 +334,215 @@ def ensure_schema_migrations():
                     print(f"[Migration Warn] {table_name}.{col_name}: {err}")
 
             add_col_if_missing("rooms", "pinned_message_id", "VARCHAR(64)")
-            add_col_if_missing("rooms", "pinned_message_ids", "TEXT DEFAULT '[]'")
+            add_col_if_missing("rooms", "pinned_message_ids", text_type)
             add_col_if_missing("rooms", "blocked_by", "VARCHAR(128)")
-            add_col_if_missing("messages", "reactions_json", "TEXT DEFAULT '[]'")
-            add_col_if_missing("messages", "is_pinned", "BOOLEAN DEFAULT 0")
-            add_col_if_missing("messages", "reply_to_json", "TEXT")
-            add_col_if_missing("messages", "deleted_for_json", "TEXT DEFAULT '[]'")
-            add_col_if_missing("documents", "file_path", "VARCHAR(256)")
+            add_col_if_missing("messages", "reactions_json", text_type)
+            add_col_if_missing("messages", "is_pinned", bool_type)
+            add_col_if_missing("messages", "reply_to_json", text_type)
+            add_col_if_missing("messages", "deleted_for_json", text_type)
+            add_col_if_missing("messages", "starred_for_json", text_type)
+            add_col_if_missing("documents", "file_path", "VARCHAR(512)")
             add_col_if_missing("documents", "drive_file_id", "VARCHAR(128)")
             add_col_if_missing("documents", "drive_url", "VARCHAR(512)")
             add_col_if_missing("documents", "drive_download_url", "VARCHAR(512)")
             add_col_if_missing("documents", "vnai_file_id", "VARCHAR(128)")
             add_col_if_missing("documents", "vnai_provider_file_id", "VARCHAR(128)")
-            add_col_if_missing("posts", "attachment_json", "TEXT")
-            add_col_if_missing("posts", "author_id", "VARCHAR(64)")
     except Exception as e:
         print(f"[Migration Error] {e}")
 
-# ==================== BẢO MẬT: MÃ HÓA MẬT KHẨU (PBKDF2-HMAC-SHA256) ====================
-def hash_password(password: str) -> str:
-    """Mã hóa mật khẩu bằng thuật toán PBKDF2-HMAC-SHA256 với Salt ngẫu nhiên (100.000 vòng lặp)"""
-    if not password:
-        return ""
-    salt = secrets.token_hex(16)
-    key = hashlib.pbkdf2_hmac(
-        'sha256',
-        password.encode('utf-8'),
-        salt.encode('utf-8'),
-        100000
-    )
-    return f"pbkdf2_sha256$100000${salt}${key.hex()}"
+def migrate_sqlite_to_mariadb(db):
+    """
+    Tự động di trú dữ liệu 1 lần từ edushare.db (SQLite) sang MariaDB khi MariaDB mới khởi tạo trống.
+    Bảo toàn toàn bộ users, rooms, messages, documents, friendships, posts cùng hash mật khẩu và timestamp.
+    """
+    if not IS_MYSQL:
+        return
+    sqlite_path = os.environ.get("SQLITE_MIGRATION_PATH", "edushare.db")
+    if not os.path.exists(sqlite_path):
+        return
 
-def verify_password(plain_password: str, stored_password: str) -> bool:
-    """Xác thực mật khẩu: Hỗ trợ chuẩn băm PBKDF2 và tương thích ngược với mật khẩu cũ (tự động nâng cấp)"""
-    if not stored_password or not plain_password:
-        return False
-    if stored_password.startswith("pbkdf2_sha256$"):
-        try:
-            parts = stored_password.split("$")
-            if len(parts) == 4:
-                iterations = int(parts[1])
-                salt = parts[2]
-                expected_hash = parts[3]
-                calculated = hashlib.pbkdf2_hmac(
-                    'sha256',
-                    plain_password.encode('utf-8'),
-                    salt.encode('utf-8'),
-                    iterations
-                )
-                return hmac.compare_digest(calculated.hex(), expected_hash)
-        except Exception:
-            return False
-    # Tương thích ngược với mật khẩu cũ dạng plain text
-    return hmac.compare_digest(plain_password.encode('utf-8'), stored_password.encode('utf-8'))
+    # Chỉ migrate khi MariaDB hoàn toàn trống
+    has_any_data = (
+        db.query(DBUser).count() > 0 or
+        db.query(DBRoom).count() > 0 or
+        db.query(DBMessage).count() > 0 or
+        db.query(DBDocument).count() > 0 or
+        db.query(DBPost).count() > 0
+    )
+    if has_any_data:
+        return
+
+    import sqlite3
+    print(f"[*] Phát hiện dữ liệu SQLite cũ tại '{sqlite_path}'. Bắt đầu di trú sang MariaDB...")
+    s_conn = sqlite3.connect(sqlite_path)
+    s_conn.row_factory = sqlite3.Row
+    try:
+        def fetch_rows(table_name: str):
+            try:
+                cur = s_conn.execute(f"SELECT * FROM {table_name}")
+                return [dict(r) for r in cur.fetchall()]
+            except Exception as ex:
+                print(f"[SQLite Migrate Skip] {table_name}: {ex}")
+                return []
+
+        def commit_batches(objs: list, batch_size: int = 50):
+            for idx in range(0, len(objs), batch_size):
+                db.add_all(objs[idx:idx + batch_size])
+                db.commit()
+
+        # 1. Users
+        u_rows = fetch_rows("users")
+        users_objs = [
+            DBUser(
+                id=r["id"],
+                email=(r["email"] or "").strip().lower(),
+                password=r.get("password") or "123",
+                name=r.get("name") or r.get("email") or "Thành viên",
+                role=r.get("role") or "user",
+                is_system_admin=bool(r.get("is_system_admin")),
+                role_title=r.get("role_title"),
+                avatar=r.get("avatar"),
+                sub_info=r.get("sub_info") or "",
+                created_at=_parse_sqlite_dt(r.get("created_at")) or datetime.utcnow(),
+            )
+            for r in u_rows if r.get("id") and r.get("email")
+        ]
+        commit_batches(users_objs)
+
+        # 2. Rooms
+        r_rows = fetch_rows("rooms")
+        rooms_objs = [
+            DBRoom(
+                id=r["id"],
+                name=r.get("name") or "Nhóm học tập",
+                code=r.get("code") or f"CODE_{r['id']}",
+                type=r.get("type") or "study_group",
+                subject=r.get("subject") or "Chuyên đề chung",
+                owner_email=r.get("owner_email"),
+                require_approval=bool(r.get("require_approval")),
+                admin_only_chat=bool(r.get("admin_only_chat")),
+                members_json=r.get("members_json") or "[]",
+                pending_json=r.get("pending_json") or "[]",
+                metadata_json=r.get("metadata_json"),
+                pinned_message_id=r.get("pinned_message_id"),
+                pinned_message_ids=r.get("pinned_message_ids") or "[]",
+                blocked_by=r.get("blocked_by"),
+                created_at=_parse_sqlite_dt(r.get("created_at")) or datetime.utcnow(),
+            )
+            for r in r_rows if r.get("id")
+        ]
+        commit_batches(rooms_objs)
+
+        # 3. Messages
+        m_rows = fetch_rows("messages")
+        msgs_objs = [
+            DBMessage(
+                id=r["id"],
+                room_id=r.get("room_id") or "room_community",
+                sender_id=r.get("sender_id"),
+                sender_email=r.get("sender_email") or "",
+                sender_name=r.get("sender_name") or r.get("sender_email") or "Thành viên",
+                sender_role=r.get("sender_role") or "Thành viên",
+                sender_avatar=r.get("sender_avatar") or "",
+                text=r.get("text") if r.get("text") is not None else "",
+                attachment_json=r.get("attachment_json"),
+                reply_to_json=r.get("reply_to_json"),
+                is_pinned=bool(r.get("is_pinned")),
+                reactions_json=r.get("reactions_json") or "[]",
+                deleted_for_json=r.get("deleted_for_json") or "[]",
+                starred_for_json=r.get("starred_for_json") or "[]",
+                created_at=_parse_sqlite_dt(r.get("created_at")) or datetime.utcnow(),
+            )
+            for r in m_rows if r.get("id")
+        ]
+        commit_batches(msgs_objs, batch_size=25)
+
+        # 4. Documents
+        d_rows = fetch_rows("documents")
+        docs_objs = [
+            DBDocument(
+                doc_id=r["doc_id"],
+                title=r.get("title") or "Tài liệu",
+                file_type=r.get("file_type") or "pdf",
+                file_size=r.get("file_size") or "1.5 MB",
+                mime_type=r.get("mime_type") or "application/pdf",
+                file_base64=r.get("file_base64"),
+                file_path=r.get("file_path"),
+                drive_file_id=r.get("drive_file_id"),
+                drive_url=r.get("drive_url"),
+                drive_download_url=r.get("drive_download_url"),
+                vnai_file_id=r.get("vnai_file_id"),
+                vnai_provider_file_id=r.get("vnai_provider_file_id"),
+                uploader_name=r.get("uploader_name"),
+                uploader_email=r.get("uploader_email"),
+                subject=r.get("subject") or "Chuyên đề chung",
+                room_id=r.get("room_id"),
+                created_at=_parse_sqlite_dt(r.get("created_at")) or datetime.utcnow(),
+            )
+            for r in d_rows if r.get("doc_id")
+        ]
+        commit_batches(docs_objs, batch_size=10)
+
+        # 5. Friendships
+        f_rows = fetch_rows("friendships")
+        fs_objs = [
+            DBFriendship(
+                id=r["id"],
+                requester_email=(r.get("requester_email") or "").strip().lower(),
+                receiver_email=(r.get("receiver_email") or "").strip().lower(),
+                status=r.get("status") or "pending",
+                direct_room_id=r.get("direct_room_id"),
+                blocked_by=r.get("blocked_by"),
+                created_at=_parse_sqlite_dt(r.get("created_at")) or datetime.utcnow(),
+                updated_at=_parse_sqlite_dt(r.get("updated_at")) or datetime.utcnow(),
+            )
+            for r in f_rows if r.get("id")
+        ]
+        commit_batches(fs_objs)
+
+        # 6. Posts
+        p_rows = fetch_rows("posts")
+        posts_objs = [
+            DBPost(
+                id=r["id"],
+                author_id=r.get("author_id"),
+                author_email=r.get("author_email") or "",
+                author_name=r.get("author_name") or r.get("author_email") or "Thành viên",
+                author_role_title=r.get("author_role_title"),
+                avatar=r.get("avatar"),
+                subject=r.get("subject") or "Chuyên đề chung",
+                content=r.get("content") if r.get("content") is not None else "",
+                attachment_json=r.get("attachment_json"),
+                likes_json=r.get("likes_json") or "[]",
+                comments_json=r.get("comments_json") or "[]",
+                shares_count=int(r.get("shares_count") or 0),
+                created_at=_parse_sqlite_dt(r.get("created_at")) or datetime.utcnow(),
+            )
+            for r in p_rows if r.get("id")
+        ]
+        commit_batches(posts_objs, batch_size=25)
+
+        print(
+            f"[*] Di trú SQLite -> MariaDB hoàn tất: "
+            f"{len(users_objs)} users, {len(rooms_objs)} rooms, {len(msgs_objs)} messages, "
+            f"{len(docs_objs)} docs, {len(fs_objs)} friendships, {len(posts_objs)} posts."
+        )
+    except Exception as exc:
+        db.rollback()
+        print(f"[!] Lỗi di trú SQLite -> MariaDB: {exc}")
+        raise
+    finally:
+        s_conn.close()
 
 def init_db():
-    """Tạo bảng và nạp dữ liệu khởi tạo đầy đủ nếu chưa có"""
+    """Tạo bảng, di trú dữ liệu từ SQLite (nếu có) và nạp dữ liệu khởi tạo đầy đủ nếu chưa có"""
+    wait_for_db(max_wait_seconds=60)
     Base.metadata.create_all(bind=engine)
     ensure_schema_migrations()
     db = SessionLocal()
     try:
+        migrate_sqlite_to_mariadb(db)
+
         # 1. Nạp Users (Nếu tài khoản đã có, bảo toàn tên và avatar người dùng đã chỉnh sửa)
         for u in SEED_USERS:
             existing = db.query(DBUser).filter(DBUser.email == u["email"]).first()
@@ -333,7 +550,7 @@ def init_db():
                 db.add(DBUser(
                     id=u["id"],
                     email=u["email"],
-                    password=hash_password(u["password"]),
+                    password=hash_password(u["password"]) if not u["password"].startswith("pbkdf2_sha256$") else u["password"],
                     name=u["name"],
                     role=u["role"],
                     is_system_admin=u["is_system_admin"],
@@ -341,9 +558,6 @@ def init_db():
                     sub_info=u["sub_info"],
                     avatar=u["avatar"]
                 ))
-            elif not existing.password.startswith("pbkdf2_sha256$"):
-                # Tự động mã hóa bảo vệ mật khẩu cũ chưa băm
-                existing.password = hash_password(existing.password)
         db.commit()
 
         # 2. Nạp Rooms
@@ -440,8 +654,6 @@ def init_db():
     finally:
         db.close()
 
-init_db()
-
 # ==================== 2. REDIS CACHE (With fallback in-memory) ====================
 redis_client = None
 in_memory_cache = {}
@@ -519,6 +731,64 @@ def to_iso_utc(dt: Optional[datetime]) -> str:
         iso += "Z"
     return iso
 
+# ==================== BẢO MẬT MẬT KHẨU (PBKDF2-HMAC-SHA256) ====================
+def hash_password(password: str) -> str:
+    """Băm mật khẩu chuẩn NIST sử dụng PBKDF2-HMAC-SHA256 với Salt 16 bytes và 100.000 vòng lặp"""
+    if not password:
+        return ""
+    salt = secrets.token_hex(16)
+    key = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000)
+    return f"pbkdf2_sha256$100000${salt}${key.hex()}"
+
+def verify_password(plain_password: str, stored_password: str) -> bool:
+    """Xác thực mật khẩu với thời gian hằng số (Constant-Time) chống Timing Attack"""
+    if not stored_password or not plain_password:
+        return False
+    if stored_password.startswith("pbkdf2_sha256$"):
+        try:
+            _, iters, salt, h = stored_password.split("$")
+            calculated = hashlib.pbkdf2_hmac('sha256', plain_password.encode('utf-8'), salt.encode('utf-8'), int(iters))
+            return hmac.compare_digest(calculated.hex(), h)
+        except Exception:
+            return False
+    # Tương thích ngược bảo vệ constant-time cho mật khẩu cũ trước khi migrate
+    return hmac.compare_digest(plain_password.encode('utf-8'), stored_password.encode('utf-8'))
+
+# ==================== XÁC THỰC PHIÊN LÀM VIỆC & PHÂN QUYỀN (BEARER TOKEN) ====================
+def get_auth_user(request: Request, db) -> Optional[DBUser]:
+    """Trích xuất và xác thực Bearer Token từ header Authorization hoặc query param qua Redis/Memory cache"""
+    auth_header = request.headers.get("Authorization")
+    token = None
+    if auth_header:
+        parts = auth_header.split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            token = parts[1].strip()
+        elif len(parts) == 1:
+            token = parts[0].strip()
+    if not token:
+        token = request.query_params.get("token")
+    if token:
+        user_id = cache_get(f"token:{token}")
+        if user_id:
+            return db.query(DBUser).filter(DBUser.id == user_id).first()
+    return None
+
+# ==================== DANH SÁCH FILE VÀ PHÒNG CHỐNG STORED XSS ====================
+DANGEROUS_INLINE_MIMES = {
+    "text/html", "application/xhtml+xml", "text/javascript",
+    "application/javascript", "image/svg+xml", "application/xml", "text/xml"
+}
+
+def is_safe_for_inline(mime_type: Optional[str], filename: Optional[str]) -> bool:
+    """Kiểm tra tệp an toàn để hiển thị inline, chặn các file có khả năng thực thi script gây XSS"""
+    mime = (mime_type or "").lower().split(";")[0].strip()
+    if mime in DANGEROUS_INLINE_MIMES:
+        return False
+    fn = (filename or "").lower()
+    if any(fn.endswith(ext) for ext in [".html", ".htm", ".svg", ".js", ".xml", ".xhtml", ".shtml"]):
+        return False
+    return True
+
 # ==================== PHÂN HỆ HÌNH HỌC GEOCHALK ====================
 GEOCHALK_URL = os.environ.get("GEOCHALK_URL", "https://math.vn-ai.cloud/geochalk/geochalk.html").rstrip("/")
 
@@ -594,6 +864,393 @@ def delete_file_from_drive(file_id=None, doc_id=None, file_name=None, room_id=No
     except Exception as ex:
         print(f"[Google Drive Delete Warn]: {ex}")
 
+
+def _safe_upload_path(doc_id: str, title: str) -> str:
+    """Tạo đường dẫn tệp tạm an toàn trong uploads/, chống path traversal và giới hạn độ dài tên tệp trên mọi HĐH."""
+    os.makedirs("uploads", exist_ok=True)
+    base = os.path.basename(title or "file").strip()
+    safe_base = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", base).strip(" .")
+    if not safe_base:
+        safe_base = "file"
+    stem, ext = os.path.splitext(safe_base)
+    max_stem_len = 120
+    if len(stem) > max_stem_len:
+        stem = stem[:max_stem_len].rstrip(" ._") or "file"
+    if len(ext) > 20:
+        ext = ext[:20]
+    safe_base = f"{stem}{ext}"
+    return os.path.join("uploads", f"{doc_id}_{safe_base}")
+
+
+# ----------------- AVATAR FILE STORAGE (URL ngắn, không nhét Base64 vào CSDL) -----------------
+AVATAR_DIR = os.path.join("uploads", "avatars")
+
+
+def _avatar_email_key(email: str) -> str:
+    return hashlib.sha1((email or "").strip().lower().encode("utf-8")).hexdigest()[:16]
+
+
+def _avatar_disk_path(email: str, ext: str = "webp") -> str:
+    os.makedirs(AVATAR_DIR, exist_ok=True)
+    safe_ext = re.sub(r"[^a-z0-9]", "", (ext or "webp").lower()) or "webp"
+    return os.path.join(AVATAR_DIR, f"avt_{_avatar_email_key(email)}.{safe_ext}")
+
+
+def _delete_user_avatar_files(email: str) -> None:
+    """Xóa toàn bộ tệp avatar cũ của user trên đĩa để giải phóng dung lượng và tránh phục vụ ảnh cũ."""
+    try:
+        os.makedirs(AVATAR_DIR, exist_ok=True)
+        key = _avatar_email_key(email)
+        for fname in os.listdir(AVATAR_DIR):
+            if fname.startswith(f"avt_{key}."):
+                try:
+                    os.remove(os.path.join(AVATAR_DIR, fname))
+                except OSError:
+                    pass
+    except Exception as ex:
+        print(f"[Avatar Delete Warn]: {ex}")
+
+
+def _persist_avatar_bytes(email: str, raw_bytes: bytes, mime_type: str = "image/webp") -> str:
+    """Ghi avatar nhị phân ra uploads/avatars/, trả về URL ngắn phục vụ qua /api/avatars/..."""
+    if not raw_bytes:
+        raise ValueError("Avatar rỗng")
+    mime = (mime_type or "image/webp").split(";")[0].strip().lower()
+    ext_map = {
+        "image/webp": "webp",
+        "image/jpeg": "jpg",
+        "image/jpg": "jpg",
+        "image/png": "png",
+        "image/gif": "gif",
+    }
+    ext = ext_map.get(mime, "webp")
+    _delete_user_avatar_files(email)
+    path = _avatar_disk_path(email, ext)
+    with open(path, "wb") as f_out:
+        f_out.write(raw_bytes)
+    ver = int(time.time())
+    return f"/api/avatars/avt_{_avatar_email_key(email)}.{ext}?v={ver}"
+
+
+def _persist_avatar_data_url(email: str, data_url: str) -> Optional[str]:
+    """Chuyển data:image/...;base64,... thành tệp trên đĩa và trả URL ngắn. Trả None nếu không phải data URL."""
+    if not data_url or not isinstance(data_url, str):
+        return None
+    raw = data_url.strip()
+    if not raw.startswith("data:image"):
+        return None
+    try:
+        header, b64part = raw.split(",", 1)
+        mime = "image/webp"
+        if ";" in header:
+            mime = header[5:].split(";", 1)[0].strip() or mime
+        elif header.startswith("data:"):
+            mime = header[5:].strip() or mime
+        raw_bytes = base64.b64decode(b64part)
+        if not raw_bytes:
+            return None
+        return _persist_avatar_bytes(email, raw_bytes, mime)
+    except Exception as ex:
+        print(f"[Avatar Persist Warn]: {ex}")
+        return None
+
+
+def _normalize_avatar_for_storage(email: str, avatar_value: Optional[str], old_avatar: Optional[str] = None) -> str:
+    """
+    Chuẩn hóa avatar trước khi ghi CSDL:
+    - data URL -> lưu tệp, trả URL ngắn; xóa avatar cũ trên đĩa
+    - URL http(s) hoặc /api/avatars/... -> giữ nguyên; nếu đổi khỏi file local thì xóa file cũ
+    - Rỗng -> giữ avatar cũ
+    """
+    value = (avatar_value or "").strip()
+    prev = (old_avatar or "").strip()
+    if not value:
+        return prev
+
+    if value.startswith("data:image"):
+        persisted = _persist_avatar_data_url(email, value)
+        if persisted:
+            return persisted
+        # Fallback: không nhét base64 khổng lồ vào DB (gây chậm sync toàn hệ thống)
+        print(f"[Avatar Persist Fallback]: Không lưu được data URL cho {email}, giữ avatar cũ.")
+        return prev or f"https://api.dicebear.com/7.x/avataaars/svg?seed={email}"
+
+    # Đổi sang URL ngoài / preset: dọn tệp avatar local cũ nếu có
+    if prev.startswith("/api/avatars/") and value != prev and not value.startswith("/api/avatars/"):
+        _delete_user_avatar_files(email)
+
+    if value.startswith("http://") or value.startswith("https://") or value.startswith("/api/avatars/"):
+        return value
+
+    # Chặn chuỗi base64 trần hoặc payload lạ quá dài
+    if len(value) > 2048:
+        print(f"[Avatar Reject Oversized]: email={email}, len={len(value)}")
+        return prev or f"https://api.dicebear.com/7.x/avataaars/svg?seed={email}"
+    return value
+
+
+def _format_file_size(num_bytes: int) -> str:
+    if num_bytes < 1024 * 1024:
+        return f"{max(1, round(num_bytes / 1024))} KB"
+    return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+
+def _infer_file_type(filename: str, mime_type: str, explicit_type: Optional[str] = None) -> str:
+    if explicit_type and explicit_type.strip():
+        return explicit_type.strip().lower()
+    if (mime_type or "").lower().startswith("image/"):
+        return "image"
+    ext = os.path.splitext(filename or "")[1].lstrip(".").lower()
+    if ext in {"png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "avif"}:
+        return "image"
+    return ext or "pdf"
+
+
+async def _save_upload_file_to_disk(upload_file: UploadFile, dest_path: str) -> int:
+    """Ghi luồng UploadFile nhị phân trực tiếp xuống đĩa theo từng chunk 1MB (không qua Base64)."""
+    def _open_file():
+        return open(dest_path, "wb")
+
+    f_out = await asyncio.to_thread(_open_file)
+    total_bytes = 0
+    try:
+        while True:
+            chunk = await upload_file.read(1024 * 1024)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            await asyncio.to_thread(f_out.write, chunk)
+    finally:
+        await asyncio.to_thread(f_out.close)
+    return total_bytes
+
+
+def _decode_base64_to_disk(doc_id: str, file_title: str, file_b64: str) -> Tuple[str, int]:
+    """Giải mã chuỗi Base64 (tương thích ngược client cũ) và ghi ngay xuống uploads/."""
+    if not file_b64:
+        return "", 0
+    clean_b64 = file_b64.split(",", 1)[1] if "," in file_b64 else file_b64
+    file_bytes = base64.b64decode(clean_b64)
+    if not file_bytes:
+        return "", 0
+    disk_path = _safe_upload_path(doc_id, file_title)
+    with open(disk_path, "wb") as f_out:
+        f_out.write(file_bytes)
+    return disk_path, len(file_bytes)
+
+
+def _sync_attachment_metadata_in_json(raw_json: Optional[str], doc_id: str, vnai_file_id: str, vnai_provider_file_id: Optional[str]) -> Optional[str]:
+    """Cập nhật vnai_file_id và dọn file_base64 thừa trong attachment_json sau khi đồng bộ Cloud thành công."""
+    if not raw_json:
+        return None
+    try:
+        att = json.loads(raw_json)
+        if isinstance(att, dict) and att.get("doc_id") == doc_id:
+            att["vnai_file_id"] = vnai_file_id
+            att["vnai_provider_file_id"] = vnai_provider_file_id
+            att["drive_file_id"] = vnai_file_id
+            att["drive_url"] = f"/api/docs/{doc_id}/download"
+            att["drive_download_url"] = f"/api/docs/{doc_id}/download"
+            att.pop("file_base64", None)
+            return json.dumps(att)
+    except Exception:
+        pass
+    return None
+
+
+def _is_doc_referenced_elsewhere(
+    db,
+    doc_id: str,
+    exclude_msg_ids: Optional[Set[str]] = None,
+    exclude_post_ids: Optional[Set[str]] = None,
+) -> bool:
+    """Kiểm tra xem doc_id còn được tham chiếu bởi DBMessage hoặc DBPost khác không (tránh xóa nhầm file đã share)."""
+    if not doc_id:
+        return False
+    ex_msgs = exclude_msg_ids or set()
+    ex_posts = exclude_post_ids or set()
+    like_pat = f'%"{doc_id}"%'
+
+    for m in db.query(DBMessage).filter(DBMessage.attachment_json.like(like_pat)).all():
+        if m.id in ex_msgs:
+            continue
+        try:
+            att = json.loads(m.attachment_json or "{}")
+            if isinstance(att, dict) and att.get("doc_id") == doc_id:
+                return True
+        except Exception:
+            pass
+
+    for p in db.query(DBPost).filter(DBPost.attachment_json.like(like_pat)).all():
+        if p.id in ex_posts:
+            continue
+        try:
+            att = json.loads(p.attachment_json or "{}")
+            if isinstance(att, dict) and att.get("doc_id") == doc_id:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _cleanup_unreferenced_doc(
+    db,
+    doc_id: str,
+    background_tasks: Optional[BackgroundTasks] = None,
+    exclude_msg_ids: Optional[Set[str]] = None,
+    exclude_post_ids: Optional[Set[str]] = None,
+    fallback_title: Optional[str] = None,
+    fallback_file_id: Optional[str] = None,
+) -> bool:
+    """Chỉ xóa DBDocument, file đĩa và file trên Cloud Drive nếu không còn nơi nào khác tham chiếu."""
+    if not doc_id or _is_doc_referenced_elsewhere(db, doc_id, exclude_msg_ids, exclude_post_ids):
+        return False
+    doc = db.query(DBDocument).filter(DBDocument.doc_id == doc_id).first()
+    if not doc:
+        return False
+
+    if doc.file_path and os.path.exists(doc.file_path):
+        try:
+            os.remove(doc.file_path)
+        except Exception:
+            pass
+    vnai_id = doc.vnai_file_id or doc.drive_file_id or fallback_file_id
+    if vnai_id:
+        if background_tasks:
+            background_tasks.add_task(delete_from_vnai_drive_async, vnai_id, doc.vnai_provider_file_id)
+        else:
+            try:
+                delete_from_vnai_drive(vnai_id, doc.vnai_provider_file_id)
+            except Exception:
+                pass
+    if background_tasks:
+        background_tasks.add_task(
+            delete_file_from_drive,
+            doc.drive_file_id or fallback_file_id,
+            doc_id,
+            fallback_title or doc.title,
+        )
+    else:
+        delete_file_from_drive(doc.drive_file_id or fallback_file_id, doc_id, fallback_title or doc.title)
+    db.delete(doc)
+    return True
+
+
+async def bg_sync_doc_to_vnai_drive(
+    doc_id: str,
+    file_disk_path: str,
+    filename: str,
+    mime_type: str,
+    uploader_name: str = "",
+    room_id: str = "",
+    group_name: str = ""
+):
+    """
+    Tác vụ nền (BackgroundTasks): Đẩy tệp tạm từ uploads/ lên drive.vn-ai.cloud (HCDrive),
+    cập nhật vnai_file_id vào edushare.db trước rồi mới xóa tệp tạm trong uploads/.
+    """
+    if not file_disk_path or not os.path.exists(file_disk_path):
+        return
+
+    vnai_res = None
+    for bg_try in range(2):
+        try:
+            vnai_res = await upload_file_path_to_vnai_drive_async(
+                file_path=file_disk_path,
+                filename=filename,
+                mime_type=mime_type or "application/octet-stream"
+            )
+        except Exception as vex:
+            print(f"[Background VNAI Upload Error] doc_id={doc_id}: {vex}")
+            vnai_res = None
+        if vnai_res and vnai_res.get("file_id"):
+            break
+        if bg_try == 0 and os.path.exists(file_disk_path):
+            await asyncio.sleep(6.0)
+
+    if not vnai_res or not vnai_res.get("file_id"):
+        # Dự phòng Google Apps Script nếu có cấu hình
+        try:
+            url = get_drive_sync_url()
+            if url and "script.google.com" in url:
+                def _read_b64():
+                    with open(file_disk_path, "rb") as f_in:
+                        return base64.b64encode(f_in.read()).decode("ascii")
+                b64_payload = await asyncio.to_thread(_read_b64)
+                await asyncio.to_thread(
+                    sync_file_to_drive,
+                    filename,
+                    mime_type,
+                    b64_payload,
+                    uploader_name,
+                    room_id,
+                    group_name,
+                    doc_id
+                )
+        except Exception as ex:
+            print(f"[Background Drive Fallback Warn] doc_id={doc_id}: {ex}")
+        return
+
+    vnai_file_id = vnai_res.get("file_id")
+    vnai_provider_file_id = vnai_res.get("provider_file_id")
+
+    def _update_db_sync() -> bool:
+        db = SessionLocal()
+        try:
+            doc = db.query(DBDocument).filter(DBDocument.doc_id == doc_id).first()
+            if not doc:
+                # Tài liệu đã bị xóa hoặc thu hồi trong lúc đang upload ngầm
+                return False
+
+            doc.vnai_file_id = vnai_file_id
+            doc.vnai_provider_file_id = vnai_provider_file_id
+            doc.drive_file_id = vnai_file_id
+            doc.drive_url = f"/api/docs/{doc_id}/download"
+            doc.drive_download_url = f"/api/docs/{doc_id}/download"
+            doc.file_base64 = ""
+            doc.file_path = ""
+
+            # Cập nhật metadata attachment_json cho DBMessage và DBPost liên quan (nếu có)
+            msgs = db.query(DBMessage).filter(DBMessage.attachment_json.like(f'%"{doc_id}"%')).all()
+            for m in msgs:
+                updated_json = _sync_attachment_metadata_in_json(m.attachment_json, doc_id, vnai_file_id, vnai_provider_file_id)
+                if updated_json is not None:
+                    m.attachment_json = updated_json
+
+            posts = db.query(DBPost).filter(DBPost.attachment_json.like(f'%"{doc_id}"%')).all()
+            for p in posts:
+                updated_json = _sync_attachment_metadata_in_json(p.attachment_json, doc_id, vnai_file_id, vnai_provider_file_id)
+                if updated_json is not None:
+                    p.attachment_json = updated_json
+
+            db.commit()
+            cache_delete("docs:all")
+            return True
+        except Exception as db_ex:
+            db.rollback()
+            print(f"[Background DB Update Error] doc_id={doc_id}: {db_ex}")
+            return False
+        finally:
+            db.close()
+
+    committed = await asyncio.to_thread(_update_db_sync)
+    if not committed:
+        # Tài liệu đã bị xóa trong lúc upload -> dọn file mồ côi trên Cloud Drive
+        await delete_from_vnai_drive_async(vnai_file_id, vnai_provider_file_id)
+        if os.path.exists(file_disk_path):
+            try:
+                await asyncio.to_thread(os.remove, file_disk_path)
+            except Exception:
+                pass
+        return
+
+    # Chỉ xóa tệp tạm sau khi đã commit vnai_file_id thành công vào SQLite
+    if os.path.exists(file_disk_path):
+        try:
+            await asyncio.to_thread(os.remove, file_disk_path)
+        except Exception as rm_ex:
+            print(f"[Background Temp Cleanup Warn] {file_disk_path}: {rm_ex}")
+
 # ==================== 3. GMAIL SMTP SERVICE ====================
 def send_email_via_gmail_smtp(to_email: str, subject: str, text_content: str, html_content: str):
     msg = MIMEMultipart("alternative")
@@ -610,68 +1267,64 @@ def send_email_via_gmail_smtp(to_email: str, subject: str, text_content: str, ht
     server.quit()
     return True
 
-# ==================== 4. FASTAPI APP, SECURITY & SCHEMAS ====================
+# ==================== 4. FASTAPI APP & SCHEMAS ====================
 app = FastAPI(
     title="EduShare API",
     description="Hệ thống Backend FastAPI + SQL + Redis cho EduShare",
     version="6.0.0"
 )
 
-# Cấu hình danh sách Origins được phép truy cập an toàn (chống CSRF & Data Leakage)
-ALLOWED_ORIGINS_ENV = os.environ.get("ALLOWED_ORIGINS", "")
-ALLOWED_ORIGINS = [
-    origin.strip() for origin in ALLOWED_ORIGINS_ENV.split(",") if origin.strip()
-] or [
-    "https://edushare.vn-ai.cloud",
-    "https://math.vn-ai.cloud",
-    "http://localhost:5500",
-    "http://127.0.0.1:5500",
-    "http://localhost:8080",
-    "http://127.0.0.1:8080",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000"
-]
+# Cấu hình Whitelist CORS bảo mật (Vá Lỗ hổng 7: Chặn CORS Wildcard kết hợp Credentials)
+env_origins = os.environ.get("ALLOWED_ORIGINS", "")
+if env_origins:
+    ALLOWED_ORIGINS = [o.strip() for o in env_origins.split(",") if o.strip()]
+else:
+    ALLOWED_ORIGINS = [
+        "https://edushare.vn-ai.cloud",
+        "https://math.vn-ai.cloud",
+        "http://localhost:5500",
+        "http://127.0.0.1:5500",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080"
+    ]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["*"],
 )
 
-# Danh sách mẫu tệp nhạy cảm bị cấm truy cập tuyệt đối qua HTTP/Web
-BLOCKED_SENSITIVE_PATTERNS = re.compile(
-    r'(\.env|\.db|\.sqlite|\.sqlite3|\.py$|\.pyc$|\.yml$|\.yaml$|\.md$|\.gs$|\.sh$|\.git|dockerfile|requirements\.txt)',
-    re.IGNORECASE
-)
+# Vá Lỗ hổng 2 (Tầng Middleware): Chặn tuyệt đối các yêu cầu truy cập trực tiếp file nhạy cảm
+FORBIDDEN_EXTENSIONS = {
+    ".db", ".sqlite", ".sqlite3", ".env", ".py", ".pyc", ".pyd",
+    ".yml", ".yaml", ".sh", ".bash", ".log", ".git", ".md", ".gs",
+    ".ini", ".conf", ".cfg", ".bak", ".swp"
+}
 
 @app.middleware("http")
-async def security_and_cache_middleware(request: Request, call_next):
-    """
-    1. Chặn tuyệt đối truy cập các tệp nhạy cảm (CSDL SQLite, file cấu hình, mã nguồn backend)
-    2. Thiết lập toàn diện HTTP Security Headers (chống XSS, Clickjacking, MIME-Sniffing)
-    3. Kiểm soát bộ đệm (No-Cache) cho các tệp giao diện động & API
-    """
-    path = request.url.path.lower()
+async def block_sensitive_files_middleware(request: Request, call_next):
+    raw_path = request.url.path.lower()
+    for bad_ext in FORBIDDEN_EXTENSIONS:
+        if raw_path.endswith(bad_ext) or f"{bad_ext}?" in raw_path or f"{bad_ext}/" in raw_path:
+            return JSONResponse(status_code=404, content={"detail": "Tài nguyên không tồn tại hoặc đã bị khóa bảo mật."})
+    for bad_name in ["edushare.db", ".env", "/.git", "dockerfile", "docker-compose", "requirements.txt"]:
+        if bad_name in raw_path:
+            return JSONResponse(status_code=404, content={"detail": "Tài nguyên không tồn tại hoặc đã bị khóa bảo mật."})
+    return await call_next(request)
 
-    # 1. Chặn truy cập trực tiếp file nhạy cảm và file/thư mục ẩn
-    path_segments = [p for p in path.strip("/").split("/") if p]
-    if (
-        BLOCKED_SENSITIVE_PATTERNS.search(path)
-        or any(seg.startswith(".") for seg in path_segments)
-    ):
-        return Response(status_code=404, content="Not Found")
-
+@app.middleware("http")
+async def add_no_cache_headers(request: Request, call_next):
+    """
+    Vô hiệu hóa triệt để browser cache đối với file HTML, JS, CSS và toàn bộ API.
+    Người dùng không bao giờ bị dính cache cũ hoặc phải bấm Ctrl+F5 mới thấy cập nhật.
+    """
     response = await call_next(request)
-
-    # 2. Thiết lập HTTP Security Headers
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "SAMEORIGIN"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-
-    # 3. Vô hiệu hóa triệt để browser cache đối với file HTML, JS, CSS và toàn bộ API
+    path = request.url.path.lower()
+    # Avatar tệp tĩnh được phép cache lâu dài (có ?v= khi đổi ảnh)
+    if path.startswith("/api/avatars/"):
+        return response
     if (
         path.endswith((".js", ".css", ".html", ".json")) or
         path in ["/", "/index.html", "/feed"] or
@@ -680,26 +1333,7 @@ async def security_and_cache_middleware(request: Request, call_next):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
-
     return response
-
-# Helper xác thực người dùng qua Bearer Token
-def get_user_from_token(token_str: Optional[str], db) -> Optional[DBUser]:
-    if not token_str:
-        return None
-    token = token_str.strip()
-    if token.lower().startswith("bearer "):
-        token = token[7:].strip()
-    user_id = cache_get(f"token:{token}")
-    if not user_id:
-        return None
-    return db.query(DBUser).filter(DBUser.id == user_id).first()
-
-def get_auth_user(request: Request, db) -> Optional[DBUser]:
-    auth_header = request.headers.get("Authorization")
-    if not auth_header:
-        return None
-    return get_user_from_token(auth_header, db)
 
 # ==================== WEBSOCKET REALTIME CONNECTION MANAGER ====================
 class ConnectionManager:
@@ -864,6 +1498,284 @@ class ConnectionManager:
 
 ws_manager = ConnectionManager()
 
+CALL_SIGNAL_TYPES = {"call_invite", "call_accept", "call_decline", "call_cancel", "call_end", "call_busy"}
+CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+MEETING_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{4,96}$")
+MEET_PEER_RE = re.compile(r"^[A-Za-z0-9@._+-]{3,120}$")
+RTC_SIGNAL_TYPES = {"rtc_offer", "rtc_answer", "rtc_ice", "meet_state"}
+MEET_ROOM_TYPES = {"meet_chat", "meet_reaction"}
+MEET_REACTION_ALLOW = {"👍", "👏", "❤️", "😂", "🎉", "😮", "✋"}
+
+
+class MeetingHub:
+    """Phòng họp WebRTC trong cùng process FastAPI — chỉ chuyển tín hiệu SDP/ICE, không đụng media."""
+
+    def __init__(self):
+        # meeting_id -> peer_id -> meta
+        self.rooms: Dict[str, Dict[str, dict]] = {}
+        self.by_ws: Dict[WebSocket, Tuple[str, str]] = {}
+
+    def _peer_list(self, meeting_id: str) -> list:
+        return [
+            {
+                "peer_id": pid,
+                "name": meta.get("name") or pid,
+                "media": meta.get("media") or "video",
+                "avatar": meta.get("avatar") or "",
+                "muted": bool(meta.get("muted")),
+                "cam_off": bool(meta.get("cam_off")),
+                "sharing": bool(meta.get("sharing")),
+                "hand_raised": bool(meta.get("hand_raised")),
+                "recording": bool(meta.get("recording")),
+                "screen_track_id": meta.get("screen_track_id") or "",
+                "screen_stream_id": meta.get("screen_stream_id") or "",
+            }
+            for pid, meta in list(self.rooms.get(meeting_id, {}).items())
+        ]
+
+    async def _send(self, ws: WebSocket, data: dict):
+        try:
+            await ws.send_json(data)
+        except Exception:
+            pass
+
+    async def join(self, websocket: WebSocket, peer_id: str, data: dict) -> Optional[str]:
+        meeting_id = str(data.get("meeting_id") or "").strip()
+        if not MEETING_ID_RE.match(meeting_id) or not MEET_PEER_RE.match(peer_id):
+            await self._send(websocket, {"type": "meet_error", "message": "Thông tin phòng họp không hợp lệ"})
+            return None
+
+        # Nếu cùng socket đã đứng đúng phòng & peer_id → cập nhật meta thay vì tự leave/rejoin
+        old = self.by_ws.get(websocket)
+        if old and old != (meeting_id, peer_id):
+            await self.leave(websocket, notify=True)
+
+        room = self.rooms.setdefault(meeting_id, {})
+        # Đá thiết bị cũ cùng peer_id (đăng nhập lại / F5)
+        prev = room.get(peer_id)
+        if prev and prev.get("ws") is not websocket:
+            try:
+                await prev["ws"].send_json({"type": "meet_kicked", "meeting_id": meeting_id, "reason": "Đã vào họp trên thiết bị khác"})
+            except Exception:
+                pass
+            self.by_ws.pop(prev["ws"], None)
+
+        media = "audio" if data.get("media") == "audio" else "video"
+        init_muted = bool(data.get("muted")) if "muted" in data else False
+        init_cam_off = bool(data.get("cam_off")) if "cam_off" in data else (media == "audio")
+        meta = {
+            "ws": websocket,
+            "name": str(data.get("name") or peer_id)[:80],
+            "media": media,
+            "avatar": str(data.get("avatar") or "")[:300],
+            "chat_room_id": str(data.get("chat_room_id") or "")[:120],
+            "muted": init_muted,
+            "cam_off": init_cam_off,
+            "sharing": False,
+            "hand_raised": False,
+            "recording": False,
+            "screen_track_id": "",
+            "screen_stream_id": "",
+        }
+        room[peer_id] = meta
+        self.by_ws[websocket] = (meeting_id, peer_id)
+
+        peers = [p for p in self._peer_list(meeting_id) if p["peer_id"] != peer_id]
+        await self._send(websocket, {
+            "type": "meet_joined",
+            "meeting_id": meeting_id,
+            "peer_id": peer_id,
+            "peers": peers,
+        })
+        joined = {
+            "type": "meet_peer_joined",
+            "meeting_id": meeting_id,
+            "peer": {
+                "peer_id": peer_id,
+                "name": meta["name"],
+                "media": meta["media"],
+                "avatar": meta["avatar"],
+                "muted": meta["muted"],
+                "cam_off": meta["cam_off"],
+                "sharing": False,
+                "hand_raised": False,
+                "recording": False,
+                "screen_track_id": "",
+                "screen_stream_id": "",
+            },
+        }
+        for pid, other in list(room.items()):
+            if pid == peer_id:
+                continue
+            await self._send(other["ws"], joined)
+        return meeting_id
+
+    async def leave(self, websocket: WebSocket, notify: bool = True):
+        info = self.by_ws.pop(websocket, None)
+        if not info:
+            return
+        meeting_id, peer_id = info
+        room = self.rooms.get(meeting_id) or {}
+        # Chỉ gỡ khỏi room nếu socket này vẫn là chủ sở hữu hiện tại của peer_id
+        cur = room.get(peer_id)
+        if cur and cur.get("ws") is websocket:
+            room.pop(peer_id, None)
+        if not room:
+            self.rooms.pop(meeting_id, None)
+            return
+        if notify and (not cur or cur.get("ws") is websocket):
+            payload = {"type": "meet_peer_left", "meeting_id": meeting_id, "peer_id": peer_id}
+            for other in list(room.values()):
+                await self._send(other["ws"], payload)
+
+    async def relay_rtc(self, websocket: WebSocket, sender_peer: str, data: dict):
+        info = self.by_ws.get(websocket)
+        if not info:
+            await self._send(websocket, {"type": "meet_error", "message": "Chưa vào phòng họp"})
+            return
+        meeting_id, peer_id = info
+        room = self.rooms.get(meeting_id) or {}
+        msg_type = data.get("type")
+
+        # meet_state là broadcast cả phòng (to='*' hoặc bỏ trống) — phải xử lý TRƯỚC lookup target_meta!
+        if msg_type == "meet_state":
+            meta = room.get(peer_id)
+            payload = {
+                "type": "meet_state",
+                "meeting_id": meeting_id,
+                "from": peer_id,
+                "time": time.time(),
+            }
+            if meta:
+                if "muted" in data:
+                    meta["muted"] = bool(data.get("muted"))
+                if "cam_off" in data:
+                    meta["cam_off"] = bool(data.get("cam_off"))
+                if "sharing" in data:
+                    meta["sharing"] = bool(data.get("sharing"))
+                    if not meta["sharing"]:
+                        meta["screen_track_id"] = ""
+                        meta["screen_stream_id"] = ""
+                if "hand_raised" in data:
+                    meta["hand_raised"] = bool(data.get("hand_raised"))
+                if "recording" in data:
+                    meta["recording"] = bool(data.get("recording"))
+                if data.get("screen_track_id"):
+                    meta["screen_track_id"] = str(data.get("screen_track_id"))[:120]
+                if data.get("screen_stream_id"):
+                    meta["screen_stream_id"] = str(data.get("screen_stream_id"))[:120]
+                payload["muted"] = meta["muted"]
+                payload["cam_off"] = meta["cam_off"]
+                payload["sharing"] = meta["sharing"]
+                payload["hand_raised"] = meta["hand_raised"]
+                payload["recording"] = meta["recording"]
+                if meta.get("screen_track_id"):
+                    payload["screen_track_id"] = meta["screen_track_id"]
+                if meta.get("screen_stream_id"):
+                    payload["screen_stream_id"] = meta["screen_stream_id"]
+            for pid, other in list(room.items()):
+                if pid == peer_id:
+                    continue
+                await self._send(other["ws"], {**payload, "to": pid})
+            return
+
+        raw_target = str(data.get("to") or "").strip()
+        target = raw_target.lower() if "@" in raw_target else raw_target
+        target_key = next((k for k in list(room.keys()) if k == target or k.lower() == target.lower()), None)
+        if not target_key:
+            return
+        target_meta = room.get(target_key)
+        if not target_meta:
+            return
+        payload = {
+            "type": msg_type,
+            "meeting_id": meeting_id,
+            "from": peer_id,
+            "to": target_key,
+            "time": time.time(),
+        }
+        if msg_type in ("rtc_offer", "rtc_answer"):
+            payload["sdp"] = data.get("sdp")
+        elif msg_type == "rtc_ice":
+            payload["candidate"] = data.get("candidate")
+        await self._send(target_meta["ws"], payload)
+
+    async def room_event(self, websocket: WebSocket, data: dict):
+        """Chat / reaction trong phòng họp — broadcast toàn phòng (gồm người gửi để đồng bộ multi-tab)."""
+        info = self.by_ws.get(websocket)
+        if not info:
+            await self._send(websocket, {"type": "meet_error", "message": "Chưa vào phòng họp"})
+            return
+        meeting_id, peer_id = info
+        room = self.rooms.get(meeting_id) or {}
+        meta = room.get(peer_id) or {}
+        msg_type = data.get("type")
+        if msg_type == "meet_chat":
+            text = str(data.get("text") or "").strip()[:500]
+            if not text:
+                return
+            payload = {
+                "type": "meet_chat",
+                "meeting_id": meeting_id,
+                "from": peer_id,
+                "name": meta.get("name") or peer_id,
+                "avatar": meta.get("avatar") or "",
+                "text": text,
+                "time": time.time(),
+            }
+        elif msg_type == "meet_reaction":
+            emoji = str(data.get("emoji") or "").strip()
+            if emoji not in MEET_REACTION_ALLOW:
+                return
+            payload = {
+                "type": "meet_reaction",
+                "meeting_id": meeting_id,
+                "from": peer_id,
+                "name": meta.get("name") or peer_id,
+                "emoji": emoji,
+                "time": time.time(),
+            }
+        else:
+            return
+        for other in list(room.values()):
+            await self._send(other["ws"], payload)
+
+
+meeting_hub = MeetingHub()
+
+
+async def relay_call_signal(websocket: WebSocket, sender_email: Optional[str], data: dict):
+    """Chuyển tiếp tín hiệu gọi 1-1 tới mọi thiết bị của người nhận (và các thiết bị khác của người gọi)."""
+    sender = (sender_email or "").strip().lower()
+    target = (data.get("to") or "").strip().lower()
+    call_id = str(data.get("call_id") or "")
+    if not sender or not target or sender == target or not CALL_ID_RE.match(call_id):
+        await websocket.send_json({"type": "call_error", "call_id": call_id, "message": "Tín hiệu cuộc gọi không hợp lệ"})
+        return
+    pair = sorted([sender, target])
+    room_id = f"dm_{pair[0]}__{pair[1]}"
+    if (data.get("room_id") or "") != room_id:
+        await websocket.send_json({"type": "call_error", "call_id": call_id, "message": "Chỉ gọi được trong cuộc trò chuyện cá nhân"})
+        return
+    msg_type = data.get("type")
+    if msg_type == "call_invite" and not ws_manager.user_connections.get(target):
+        await websocket.send_json({"type": "call_unavailable", "call_id": call_id, "to": target})
+        return
+    payload = {
+        "type": msg_type,
+        "call_id": call_id,
+        "room_id": room_id,
+        "from": sender,
+        "to": target,
+        "media": "audio" if data.get("media") == "audio" else "video",
+        "from_name": str(data.get("from_name") or "")[:80],
+        "from_avatar": str(data.get("from_avatar") or "")[:300],
+        "time": time.time(),
+    }
+    await ws_manager.broadcast_to_users([target], payload)
+    # Đồng bộ các thiết bị khác của chính người gửi (vd: đã nhận máy trên điện thoại -> PC ngừng đổ chuông)
+    await ws_manager.broadcast_to_users([sender], {**payload, "self_echo": True}, exclude=websocket)
+
 @app.websocket("/ws")
 async def websocket_endpoint(
     websocket: WebSocket,
@@ -872,7 +1784,7 @@ async def websocket_endpoint(
 ):
     await ws_manager.connect(websocket, room_id, user_email)
     current_room = room_id
-    current_email = user_email
+    current_email = (user_email or "").strip().lower() or None
     try:
         while True:
             data = await websocket.receive_json()
@@ -899,11 +1811,36 @@ async def websocket_endpoint(
                     if not ws_manager.room_connections[current_room]:
                         del ws_manager.room_connections[current_room]
                 current_room = None
+            elif msg_type in CALL_SIGNAL_TYPES:
+                await relay_call_signal(websocket, current_email, data)
+            elif msg_type == "meet_join":
+                peer_id = (data.get("peer_id") or current_email or "").strip()
+                if peer_id and "@" in peer_id:
+                    peer_id = peer_id.lower()
+                    # Socket đã gắn email thì không cho vào họp dưới email người khác (giả danh / đá thiết bị khác)
+                    if current_email and peer_id != current_email:
+                        await websocket.send_json({"type": "meet_error", "message": "Danh tính phòng họp không khớp tài khoản"})
+                        continue
+                    if not current_email:
+                        current_email = peer_id
+                        ws_manager.set_user_email(websocket, current_email)
+                await meeting_hub.join(websocket, peer_id, data)
+            elif msg_type == "meet_leave":
+                await meeting_hub.leave(websocket, notify=True)
+            elif msg_type in MEET_ROOM_TYPES:
+                await meeting_hub.room_event(websocket, data)
+            elif msg_type in RTC_SIGNAL_TYPES:
+                peer_id = (data.get("from") or current_email or "").strip()
+                if peer_id and "@" in peer_id:
+                    peer_id = peer_id.lower()
+                await meeting_hub.relay_rtc(websocket, peer_id, data)
             elif msg_type == "ping":
                 await websocket.send_json({"type": "pong", "time": time.time()})
     except WebSocketDisconnect:
+        await meeting_hub.leave(websocket, notify=True)
         ws_manager.disconnect(websocket, current_room, current_email)
     except Exception:
+        await meeting_hub.leave(websocket, notify=True)
         ws_manager.disconnect(websocket, current_room, current_email)
 
 @app.websocket("/ws/rooms/{room_id}")
@@ -1013,6 +1950,11 @@ class BlockUserRequest(BaseModel):
 class PinMessageRequest(BaseModel):
     message_id: Optional[str] = None
     action: str = "pin"  # "pin" | "unpin"
+    user_email: Optional[str] = None
+
+class StarMessageRequest(BaseModel):
+    user_email: Optional[str] = None
+    action: Optional[str] = "toggle"  # "star" | "unstar" | "toggle"
 
 class MessageReactionRequest(BaseModel):
     user_email: str
@@ -1028,6 +1970,10 @@ class CreatePostRequest(BaseModel):
     content: str
     attachment: Optional[Dict[str, Any]] = None
 
+class UpdatePostRequest(BaseModel):
+    content: Optional[str] = None
+    subject: Optional[str] = None
+
 class LikePostRequest(BaseModel):
     user_email: str
 
@@ -1036,6 +1982,13 @@ class CommentPostRequest(BaseModel):
     author_name: str
     avatar: Optional[str] = ""
     content: str
+
+class BankAccountRequest(BaseModel):
+    bank_code: Optional[str] = "other"
+    bank_name: str
+    account_number: str
+    account_holder: str
+    is_default: Optional[bool] = False
 
 class SharePostRequest(BaseModel):
     user_email: str
@@ -1061,13 +2014,58 @@ def favicon():
 
 @app.get("/api/health")
 def health_check():
+    db_ok = True
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    dialect = engine.dialect.name.lower()
+    db_label = "MariaDB (SQLAlchemy)" if dialect in ("mysql", "mariadb") else "SQLite (SQLAlchemy)"
     return {
-        "status": "healthy",
+        "status": "healthy" if db_ok else "degraded",
         "backend": "FastAPI 6.0",
-        "database": "SQLite (SQLAlchemy)",
+        "database": db_label,
+        "database_connected": db_ok,
         "cache": "Redis" if redis_client else "In-Memory TTL",
         "smtp_gateway": SMTP_USER,
         "timestamp": datetime.utcnow().isoformat()
+    }
+
+@app.get("/api/meet/config")
+def meet_config(request: Request):
+    """Cấu hình hội họp WebRTC nằm trong cùng web EduShare (không phụ thuộc Jitsi cổng 8000)."""
+    ice = [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+    ]
+    # TURN relay: bắt buộc khi 2 người ở 2 mạng khác nhau sau NAT chặt / 4G (CGNAT) — chỉ STUN thì media P2P không thông.
+    # MEET_TURN_URLS: danh sách cách nhau dấu phẩy, vd "turn:1.2.3.4:3478?transport=udp,turn:1.2.3.4:3478?transport=tcp"
+    turn_urls = [u.strip() for u in (os.getenv("MEET_TURN_URLS") or os.getenv("MEET_TURN_URL") or "").split(",") if u.strip()]
+    turn_secret = (os.getenv("MEET_TURN_SECRET") or "").strip()
+    turn_user = (os.getenv("MEET_TURN_USER") or "").strip()
+    turn_pass = (os.getenv("MEET_TURN_PASS") or "").strip()
+    if turn_urls:
+        entry = {"urls": turn_urls}
+        if turn_secret:
+            # coturn use-auth-secret: username = "<hết hạn>:<nhãn>", credential = base64(HMAC-SHA1(secret, username))
+            expiry = int(time.time()) + 12 * 3600
+            username = f"{expiry}:edushare"
+            digest = hmac.new(turn_secret.encode(), username.encode(), hashlib.sha1).digest()
+            entry["username"] = username
+            entry["credential"] = base64.b64encode(digest).decode()
+        elif turn_user:
+            entry["username"] = turn_user
+            entry["credential"] = turn_pass
+        ice.append(entry)
+    origin = str(request.base_url).rstrip("/")
+    return {
+        "provider": "edushare-webrtc",
+        "base_url": origin,
+        "share_path": "/?meet=",
+        "iceServers": ice,
+        "ring_timeout_sec": 45,
+        "max_peers": 8,
     }
 
 @app.get("/api/smtp-status")
@@ -1084,9 +2082,9 @@ def smtp_status():
 @app.post("/api/send-otp")
 def api_send_otp(req: SendOtpRequest):
     email = req.email.lower().strip()
-    # Luôn sinh ngẫu nhiên mã OTP 6 số bảo mật bằng secrets, không bao giờ nhận từ client
+    # Sinh mã OTP 6 chữ số ngẫu nhiên an toàn bằng CSPRNG (secrets) từ server, chặn hoàn toàn injection
     otp = f"{secrets.randbelow(900000) + 100000}"
-    req_type = req.type or "register"
+    req_type = req.type
     type_label = "ĐẶT LẠI MẬT KHẨU" if req_type == "forgot" else "ĐĂNG KÝ TÀI KHOẢN"
 
     # Lưu mã OTP vào Cache với TTL 600s (10 phút)
@@ -1173,10 +2171,28 @@ def api_login(req: LoginRequest):
         if not user or not verify_password(password, user.password):
             raise HTTPException(status_code=401, detail="Địa chỉ Gmail hoặc mật khẩu không chính xác.")
 
-        # Tự động nâng cấp mật khẩu cũ (plaintext) sang mã hóa chuẩn PBKDF2
+        # Zero-Downtime Migration: Tự động nâng cấp mật khẩu cũ sang PBKDF2-HMAC-SHA256
         if not user.password.startswith("pbkdf2_sha256$"):
             user.password = hash_password(password)
             db.commit()
+
+        # Migrate avatar Base64 cũ -> tệp URL ngắn (xóa Base64 khỏi CSDL để truy cập nhanh)
+        avatar_val = user.avatar or ""
+        if isinstance(avatar_val, str) and avatar_val.startswith("data:image"):
+            persisted = _persist_avatar_data_url(email, avatar_val)
+            if persisted:
+                user.avatar = persisted
+                db.query(DBMessage).filter(DBMessage.sender_email == email).update(
+                    {DBMessage.sender_avatar: persisted}, synchronize_session=False
+                )
+                db.query(DBPost).filter(DBPost.author_email == email).update(
+                    {DBPost.avatar: persisted}, synchronize_session=False
+                )
+                db.commit()
+                cache_delete_pattern("room:*:messages")
+                cache_delete("posts:all")
+                cache_delete("users:all")
+                avatar_val = persisted
 
         # Sinh Bearer Token chuẩn cho GeoChalk và API Clients (Phương án A)
         access_token = f"edt_{uuid4().hex}_{int(time.time())}"
@@ -1194,7 +2210,7 @@ def api_login(req: LoginRequest):
                 "isSystemAdmin": bool(user.is_system_admin),
                 "roleTitle": user.role_title or "Thành viên học tập",
                 "subInfo": user.sub_info or "",
-                "avatar": user.avatar or f"https://api.dicebear.com/7.x/avataaars/svg?seed={user.email}"
+                "avatar": avatar_val or f"https://api.dicebear.com/7.x/avataaars/svg?seed={user.email}"
             }
         }
     finally:
@@ -1313,6 +2329,8 @@ def api_register_user(req: RegisterUserRequest):
             if req.sub_info:
                 existing.sub_info = req.sub_info
             db.commit()
+            access_token = f"edt_{uuid4().hex}_{int(time.time())}"
+            cache_set(f"token:{access_token}", existing.id, ttl_seconds=86400 * 7)
             user_dict = {
                 "id": existing.id,
                 "email": existing.email,
@@ -1323,10 +2341,16 @@ def api_register_user(req: RegisterUserRequest):
                 "subInfo": existing.sub_info or "",
                 "avatar": existing.avatar or f"https://api.dicebear.com/7.x/avataaars/svg?seed={email}"
             }
-            return {"status": "success", "message": f"Tài khoản {email} đã được cập nhật thành công!", "user": user_dict}
+            return {
+                "status": "success",
+                "access_token": access_token,
+                "token_type": "bearer",
+                "message": f"Tài khoản {email} đã được cập nhật thành công!",
+                "user": user_dict
+            }
 
         new_u = DBUser(
-            id=f"usr_{int(time.time()*1000)}",
+            id=f"usr_{int(time.time()*1000)}_{uuid4().hex[:6]}",
             email=email,
             password=hash_password(req.password),
             name=req.name,
@@ -1347,6 +2371,8 @@ def api_register_user(req: RegisterUserRequest):
                 comm_room.members_json = json.dumps(members)
 
         db.commit()
+        access_token = f"edt_{uuid4().hex}_{int(time.time())}"
+        cache_set(f"token:{access_token}", new_u.id, ttl_seconds=86400 * 7)
         user_dict = {
             "id": new_u.id,
             "email": new_u.email,
@@ -1357,7 +2383,13 @@ def api_register_user(req: RegisterUserRequest):
             "subInfo": new_u.sub_info or "",
             "avatar": new_u.avatar or f"https://api.dicebear.com/7.x/avataaars/svg?seed={email}"
         }
-        return {"status": "success", "message": f"Đăng ký tài khoản EduShare thành công! Chào mừng {new_u.name}.", "user": user_dict}
+        return {
+            "status": "success",
+            "access_token": access_token,
+            "token_type": "bearer",
+            "message": f"Đăng ký tài khoản EduShare thành công! Chào mừng {new_u.name}.",
+            "user": user_dict
+        }
     finally:
         db.close()
 
@@ -1415,9 +2447,12 @@ async def update_profile(req: ProfileUpdateRequest, request: Request):
     email = req.email.strip().lower()
     db = SessionLocal()
     try:
-        current_user = get_auth_user(request, db)
-        if current_user and current_user.email.strip().lower() != email and not current_user.is_system_admin:
-            raise HTTPException(status_code=403, detail="Bạn không có quyền chỉnh sửa thông tin của tài khoản khác.")
+        # Kiểm tra xác thực quyền sở hữu qua Bearer Token (Vá Lỗ hổng 4: BOLA / IDOR)
+        auth_user = get_auth_user(request, db)
+        if not auth_user:
+            raise HTTPException(status_code=401, detail="Phiên làm việc hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.")
+        if auth_user.email.lower() != email and not auth_user.is_system_admin:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền chỉnh sửa hồ sơ của tài khoản khác.")
 
         user = db.query(DBUser).filter(DBUser.email == email).first()
         if not user:
@@ -1426,23 +2461,25 @@ async def update_profile(req: ProfileUpdateRequest, request: Request):
         user.name = req.name.strip()
         if req.sub_info is not None:
             user.sub_info = req.sub_info.strip()
-        if req.avatar:
-            user.avatar = req.avatar
 
-        # ĐỒNG BỘ TOÀN DIỆN: Cập nhật tên và avatar trên tất cả tin nhắn, bài viết diễn đàn, bình luận, kho tài liệu và phòng chat
+        # XÓA AVATAR CŨ + LƯU AVATAR MỚI DẠNG URL NGẮN (không nhét Base64 vào MariaDB)
+        if req.avatar is not None and str(req.avatar).strip() != "":
+            user.avatar = _normalize_avatar_for_storage(email, req.avatar, user.avatar)
+
+        # ĐỒNG BỘ TOÀN DIỆN bằng URL ngắn -> commit nhanh, client truy cập ảnh tức thì
         db.query(DBMessage).filter(DBMessage.sender_email == email).update({
             DBMessage.sender_name: user.name,
             DBMessage.sender_avatar: user.avatar
-        })
+        }, synchronize_session=False)
 
         db.query(DBPost).filter(DBPost.author_email == email).update({
             DBPost.author_name: user.name,
             DBPost.avatar: user.avatar
-        })
+        }, synchronize_session=False)
 
         db.query(DBDocument).filter(DBDocument.uploader_email == email).update({
             DBDocument.uploader_name: user.name
-        })
+        }, synchronize_session=False)
 
         # Cập nhật trong comments_json của các bài viết có bình luận của user này
         posts_with_comments = db.query(DBPost).filter(DBPost.comments_json.like(f"%{email}%")).all()
@@ -1517,6 +2554,214 @@ async def update_profile(req: ProfileUpdateRequest, request: Request):
     finally:
         db.close()
 
+
+BANK_CODE_NAMES = {
+    "agribank": "Agribank",
+    "vietcombank": "Vietcombank",
+    "vietinbank": "VietinBank",
+    "bidv": "BIDV",
+    "techcombank": "Techcombank",
+    "mbbank": "MB Bank",
+    "vpbank": "VPBank",
+    "acb": "ACB",
+    "sacombank": "Sacombank",
+    "tpbank": "TPBank",
+    "vib": "VIB",
+    "shb": "SHB",
+    "hdbank": "HDBank",
+    "ocb": "OCB",
+    "msb": "MSB",
+    "seabank": "SeABank",
+    "lpbank": "LPBank",
+    "eximbank": "Eximbank",
+    "other": "Ngân hàng khác",
+}
+
+def _normalize_account_number(raw: str) -> str:
+    return re.sub(r"[\s\-]", "", (raw or "").strip())
+
+def _bank_account_dict(row: DBBankAccount) -> dict:
+    return {
+        "id": row.id,
+        "bank_code": row.bank_code,
+        "bank_name": row.bank_name,
+        "account_number": row.account_number,
+        "account_holder": row.account_holder,
+        "is_default": bool(row.is_default),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+@app.get("/api/bank-accounts")
+def list_bank_accounts(request: Request):
+    db = SessionLocal()
+    try:
+        user = get_auth_user(request, db)
+        if not user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập")
+        rows = (
+            db.query(DBBankAccount)
+            .filter(DBBankAccount.owner_email == user.email.lower())
+            .order_by(DBBankAccount.is_default.desc(), DBBankAccount.created_at.asc())
+            .all()
+        )
+        return {"accounts": [_bank_account_dict(r) for r in rows]}
+    finally:
+        db.close()
+
+@app.post("/api/bank-accounts")
+def create_bank_account(req: BankAccountRequest, request: Request):
+    db = SessionLocal()
+    try:
+        user = get_auth_user(request, db)
+        if not user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập")
+        number = _normalize_account_number(req.account_number)
+        holder = (req.account_holder or "").strip()
+        code = (req.bank_code or "other").strip().lower()
+        if code not in BANK_CODE_NAMES:
+            code = "other"
+        name = (req.bank_name or "").strip() or BANK_CODE_NAMES.get(code, "Ngân hàng khác")
+        if not re.fullmatch(r"[0-9]{6,32}", number):
+            raise HTTPException(status_code=400, detail="Số tài khoản phải gồm 6–32 chữ số")
+        if len(holder) < 2 or len(holder) > 80:
+            raise HTTPException(status_code=400, detail="Tên chủ tài khoản không hợp lệ")
+        if len(name) > 80:
+            raise HTTPException(status_code=400, detail="Tên ngân hàng quá dài")
+
+        count = db.query(DBBankAccount).filter(DBBankAccount.owner_email == user.email.lower()).count()
+        if count >= 20:
+            raise HTTPException(status_code=400, detail="Tối đa 20 số tài khoản")
+
+        make_default = bool(req.is_default) or count == 0
+        if make_default:
+            db.query(DBBankAccount).filter(DBBankAccount.owner_email == user.email.lower()).update(
+                {DBBankAccount.is_default: False}, synchronize_session=False
+            )
+
+        row = DBBankAccount(
+            id=f"ba_{uuid4().hex[:16]}",
+            owner_email=user.email.lower(),
+            bank_code=code,
+            bank_name=name[:80],
+            account_number=number,
+            account_holder=holder[:80],
+            is_default=make_default,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return {"status": "success", "account": _bank_account_dict(row)}
+    finally:
+        db.close()
+
+@app.put("/api/bank-accounts/{account_id}")
+def update_bank_account(account_id: str, req: BankAccountRequest, request: Request):
+    db = SessionLocal()
+    try:
+        user = get_auth_user(request, db)
+        if not user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập")
+        row = db.query(DBBankAccount).filter(DBBankAccount.id == account_id).first()
+        if not row or row.owner_email.lower() != user.email.lower():
+            raise HTTPException(status_code=404, detail="Không tìm thấy số tài khoản")
+        number = _normalize_account_number(req.account_number)
+        holder = (req.account_holder or "").strip()
+        code = (req.bank_code or row.bank_code or "other").strip().lower()
+        if code not in BANK_CODE_NAMES:
+            code = "other"
+        name = (req.bank_name or "").strip() or BANK_CODE_NAMES.get(code, "Ngân hàng khác")
+        if not re.fullmatch(r"[0-9]{6,32}", number):
+            raise HTTPException(status_code=400, detail="Số tài khoản phải gồm 6–32 chữ số")
+        if len(holder) < 2 or len(holder) > 80:
+            raise HTTPException(status_code=400, detail="Tên chủ tài khoản không hợp lệ")
+        row.bank_code = code
+        row.bank_name = name[:80]
+        row.account_number = number
+        row.account_holder = holder[:80]
+        if req.is_default:
+            db.query(DBBankAccount).filter(DBBankAccount.owner_email == user.email.lower()).update(
+                {DBBankAccount.is_default: False}, synchronize_session=False
+            )
+            row.is_default = True
+        db.commit()
+        db.refresh(row)
+        return {"status": "success", "account": _bank_account_dict(row)}
+    finally:
+        db.close()
+
+@app.post("/api/bank-accounts/{account_id}/default")
+def set_default_bank_account(account_id: str, request: Request):
+    db = SessionLocal()
+    try:
+        user = get_auth_user(request, db)
+        if not user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập")
+        row = db.query(DBBankAccount).filter(DBBankAccount.id == account_id).first()
+        if not row or row.owner_email.lower() != user.email.lower():
+            raise HTTPException(status_code=404, detail="Không tìm thấy số tài khoản")
+        db.query(DBBankAccount).filter(DBBankAccount.owner_email == user.email.lower()).update(
+            {DBBankAccount.is_default: False}, synchronize_session=False
+        )
+        row.is_default = True
+        db.commit()
+        db.refresh(row)
+        return {"status": "success", "account": _bank_account_dict(row)}
+    finally:
+        db.close()
+
+@app.delete("/api/bank-accounts/{account_id}")
+def delete_bank_account(account_id: str, request: Request):
+    db = SessionLocal()
+    try:
+        user = get_auth_user(request, db)
+        if not user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập")
+        row = db.query(DBBankAccount).filter(DBBankAccount.id == account_id).first()
+        if not row or row.owner_email.lower() != user.email.lower():
+            raise HTTPException(status_code=404, detail="Không tìm thấy số tài khoản")
+        was_default = bool(row.is_default)
+        db.delete(row)
+        db.commit()
+        if was_default:
+            nxt = (
+                db.query(DBBankAccount)
+                .filter(DBBankAccount.owner_email == user.email.lower())
+                .order_by(DBBankAccount.created_at.asc())
+                .first()
+            )
+            if nxt:
+                nxt.is_default = True
+                db.commit()
+        return {"status": "success"}
+    finally:
+        db.close()
+
+@app.get("/api/avatars/{avatar_name}")
+async def get_user_avatar_file(avatar_name: str):
+    """Phục vụ tệp avatar đã lưu trên đĩa (URL ngắn, cache được, tải nhanh trên mobile)."""
+    safe_name = os.path.basename((avatar_name or "").split("?", 1)[0]).strip()
+    if not re.fullmatch(r"avt_[a-f0-9]{16}\.(webp|jpg|jpeg|png|gif)", safe_name, flags=re.IGNORECASE):
+        raise HTTPException(status_code=404, detail="Avatar không tồn tại.")
+    path = os.path.join(AVATAR_DIR, safe_name)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Avatar không tồn tại.")
+    ext = os.path.splitext(safe_name)[1].lower()
+    mime_map = {
+        ".webp": "image/webp",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".gif": "image/gif",
+    }
+    return FileResponse(
+        path=path,
+        media_type=mime_map.get(ext, "image/webp"),
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
 # ----------------- ROOMS & GROUPS -----------------
 @app.get("/api/rooms")
 def get_rooms(user_email: Optional[str] = None, user_id: Optional[str] = None):
@@ -1531,9 +2776,12 @@ def get_rooms(user_email: Optional[str] = None, user_id: Optional[str] = None):
                 email = u_obj.email.strip().lower()
 
         is_guest = not email or email == "guest@edushare.local"
-        super_admin = False
-        if not is_guest:
-            super_admin = bool(db.query(DBUser).filter(DBUser.email == email, DBUser.is_system_admin == True).first())
+        # Batch load toàn bộ users để tránh N+1 query trong vòng lặp phòng
+        all_users_map = {
+            u.email.strip().lower(): u
+            for u in db.query(DBUser).all()
+            if u.email
+        }
 
         for r in rooms:
             members = json.loads(r.members_json or "[]")
@@ -1577,7 +2825,7 @@ def get_rooms(user_email: Optional[str] = None, user_id: Optional[str] = None):
             detailed_members = []
             for m in members:
                 m_email = m.get("email", "").strip().lower()
-                m_user = db.query(DBUser).filter(DBUser.email == m_email).first()
+                m_user = all_users_map.get(m_email)
                 detailed_members.append({
                     "email": m_email,
                     "name": m_user.name if m_user else m_email,
@@ -1590,7 +2838,7 @@ def get_rooms(user_email: Optional[str] = None, user_id: Optional[str] = None):
             detailed_pending = []
             for p_email in pending:
                 p_email = p_email.strip().lower()
-                p_user = db.query(DBUser).filter(DBUser.email == p_email).first()
+                p_user = all_users_map.get(p_email)
                 detailed_pending.append({
                     "email": p_email,
                     "name": p_user.name if p_user else p_email,
@@ -1637,6 +2885,7 @@ def get_rooms(user_email: Optional[str] = None, user_id: Optional[str] = None):
                 "user_role": user_role,
                 "last_message": {
                     "text": last_msg.text if last_msg else "Chưa có tin nhắn nào",
+                    "attachment": bool(last_msg.attachment_json) if last_msg else False,
                     "sender_name": last_msg.sender_name if last_msg else "",
                     "created_at": to_iso_utc(last_msg.created_at) if last_msg else to_iso_utc(r.created_at)
                 } if last_msg else None
@@ -1656,7 +2905,7 @@ def create_room(req: CreateRoomRequest):
         if existing:
             raise HTTPException(status_code=400, detail="Mã phòng đã tồn tại. Vui lòng bấm sinh mã mới.")
 
-        room_id = f"room_{int(time.time()*1000)}"
+        room_id = f"room_{int(time.time()*1000)}_{uuid4().hex[:6]}"
         members = [{"email": owner_email, "role": "leader"}]
         if req.initial_members:
             for m_email in req.initial_members:
@@ -1680,7 +2929,7 @@ def create_room(req: CreateRoomRequest):
 
         # Tạo tin nhắn chào mừng mặc định
         welcome_msg = DBMessage(
-            id=f"msg_{int(time.time()*1000)}",
+            id=f"msg_{int(time.time()*1000)}_{uuid4().hex[:6]}",
             room_id=room_id,
             sender_email=owner_email,
             sender_name="Hệ Thống EduShare",
@@ -1726,7 +2975,7 @@ def join_room(req: JoinRoomRequest):
         u = db.query(DBUser).filter(DBUser.email == email).first()
         uname = u.name if u else email
         join_msg = DBMessage(
-            id=f"msg_{int(time.time()*1000)}",
+            id=f"msg_{int(time.time()*1000)}_{uuid4().hex[:6]}",
             room_id=room.id,
             sender_email=email,
             sender_name=uname,
@@ -1749,8 +2998,11 @@ def update_room_settings(room_id: str, req: RoomSettingsRequest):
         if not room:
             raise HTTPException(status_code=404, detail="Không tìm thấy nhóm.")
 
+        req_email = req.user_email.strip().lower()
         members = json.loads(room.members_json or "[]")
-        user_role = next((m.get("role") for m in members if m.get("email") == req.user_email.lower()), None)
+        user_role = next((m.get("role") for m in members if (m.get("email") or "").strip().lower() == req_email), None)
+        if (room.owner_email or "").strip().lower() == req_email:
+            user_role = "leader"
 
         # BẢO MẬT BÌNH ĐẲNG: CHỈ DUY NHẤT TRƯỞNG NHÓM (LEADER) của nhóm mới được điều chỉnh cấu hình bảo mật của nhóm
         if user_role != "leader":
@@ -1762,6 +3014,7 @@ def update_room_settings(room_id: str, req: RoomSettingsRequest):
             room.require_approval = req.require_approval
 
         db.commit()
+        cache_delete("rooms:all")
         return {"status": "success", "message": "Đã cập nhật cài đặt nhóm thành công."}
     finally:
         db.close()
@@ -1856,113 +3109,117 @@ def handle_member_action(
 
 @app.post("/api/rooms/{room_id}/leave")
 def leave_room(room_id: str, user_email: str = Query(...)):
+    if room_id == "room_community":
+        raise HTTPException(status_code=400, detail="Không thể rời khỏi Diễn Đàn Học Sinh cộng đồng chung.")
+    email = user_email.strip().lower()
     db = SessionLocal()
     try:
         room = db.query(DBRoom).filter(DBRoom.id == room_id).first()
         if not room:
             raise HTTPException(status_code=404, detail="Không tìm thấy nhóm.")
+        if room.type == "direct":
+            raise HTTPException(status_code=400, detail="Không thể rời khỏi cuộc trò chuyện riêng 1-1.")
 
         members = json.loads(room.members_json or "[]")
-        members = [m for m in members if m.get("email") != user_email.lower()]
+        members = [m for m in members if (m.get("email") or "").strip().lower() != email]
+
+        # Nếu trưởng nhóm rời nhóm: chuyển quyền trưởng nhóm cho phó nhóm hoặc thành viên kế tiếp
+        if (room.owner_email or "").strip().lower() == email:
+            next_leader = next((m for m in members if m.get("role") == "coleader"), None)
+            if not next_leader and members:
+                next_leader = members[0]
+            if next_leader:
+                next_leader["role"] = "leader"
+                room.owner_email = (next_leader.get("email") or "").strip().lower()
+            else:
+                room.owner_email = None
+
         room.members_json = json.dumps(members)
         db.commit()
+        cache_delete("rooms:all")
         return {"status": "success", "message": "Bạn đã rời khỏi nhóm học tập."}
     finally:
         db.close()
 
 @app.delete("/api/rooms/{room_id}")
-def delete_room_forever(room_id: str, request: Request, user_email: str = Query(...)):
+async def delete_room_forever(room_id: str, request: Request, background_tasks: BackgroundTasks, user_email: Optional[str] = Query(None)):
     if room_id == "room_community":
         raise HTTPException(status_code=400, detail="Không thể xóa nhóm Diễn Đàn Học Sinh cộng đồng chung toàn trường.")
 
     db = SessionLocal()
     try:
+        auth_user = get_auth_user(request, db)
+        req_email = (auth_user.email.lower() if auth_user else (user_email or "").strip().lower())
+        if not req_email:
+            raise HTTPException(status_code=401, detail="Phiên làm việc hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.")
+
         room = db.query(DBRoom).filter(DBRoom.id == room_id).first()
         if not room:
             raise HTTPException(status_code=404, detail="Không tìm thấy nhóm cần xóa.")
 
-        current_user = get_auth_user(request, db)
-        actual_email = (current_user.email if current_user else user_email).strip().lower()
-
-        # Kiểm tra quyền: CHỈ DUY NHẤT TRƯỞNG NHÓM (leader) của phòng hoặc System Admin mới được xóa vĩnh viễn!
-        is_admin = current_user.is_system_admin if current_user else bool(
-            db.query(DBUser).filter(DBUser.email == actual_email, DBUser.is_system_admin == True).first()
-        )
+        # Kiểm tra quyền: CHỈ DUY NHẤT TRƯỞNG NHÓM (leader / owner_email) hoặc QUẢN TRỊ VIÊN mới được xóa vĩnh viễn
         members = json.loads(room.members_json or "[]")
-        user_role = next((m.get("role") for m in members if m.get("email") == actual_email), None)
+        user_role = next((m.get("role") for m in members if (m.get("email") or "").strip().lower() == req_email), None)
+        if (room.owner_email or "").strip().lower() == req_email:
+            user_role = "leader"
+        is_admin = auth_user.is_system_admin if auth_user else False
 
         if user_role != "leader" and not is_admin:
             raise HTTPException(status_code=403, detail="Chỉ duy nhất Trưởng nhóm hoặc Quản trị viên mới có quyền xóa vĩnh viễn nhóm này.")
 
         room_name = room.name
 
-        # 1. Thu thập danh sách ID tài liệu và tệp của phòng cần dọn dẹp
+        # 1. Thu thập danh sách ID tài liệu và tin nhắn của phòng cần dọn dẹp
         docs_to_delete = db.query(DBDocument).filter(DBDocument.room_id == room_id).all()
-        doc_ids = [d.doc_id for d in docs_to_delete]
+        doc_ids = {d.doc_id for d in docs_to_delete if d.doc_id}
 
-        # 2. Xóa các tệp đính kèm trong tin nhắn của phòng
         room_msgs = db.query(DBMessage).filter(DBMessage.room_id == room_id).all()
+        room_msg_ids = {m.id for m in room_msgs}
         for msg in room_msgs:
             if msg.attachment_json:
                 try:
                     att = json.loads(msg.attachment_json)
-                    if "doc_id" in att and att["doc_id"] not in doc_ids:
-                        doc_ids.append(att["doc_id"])
+                    if isinstance(att, dict) and att.get("doc_id"):
+                        doc_ids.add(att["doc_id"])
                 except Exception:
                     pass
 
-        # 3. Dọn sạch tệp tin vật lý trên ổ đĩa Server (nếu có)
-        upload_dir = os.path.join(STATIC_DIR, "uploads")
+        # 2. Chỉ xóa tài liệu/tệp khi không còn bài viết hay tin nhắn phòng khác tham chiếu
+        deleted_doc_ids = []
+        for did in list(doc_ids):
+            if _cleanup_unreferenced_doc(
+                db,
+                did,
+                background_tasks=background_tasks,
+                exclude_msg_ids=room_msg_ids,
+            ):
+                deleted_doc_ids.append(did)
+
+        # 3. Dọn sạch tệp tin rác theo tiền tố room_id trên đĩa Server (nếu có)
+        upload_dir = "uploads"
         if os.path.exists(upload_dir):
             try:
                 for filename in os.listdir(upload_dir):
-                    if filename.startswith(f"{room_id}_") or any(d_id in filename for d_id in doc_ids):
+                    if filename.startswith(f"{room_id}_") or any(filename.startswith(f"{d_id}_") for d_id in deleted_doc_ids):
                         file_path = os.path.join(upload_dir, filename)
                         if os.path.isfile(file_path):
                             os.remove(file_path)
             except Exception as e:
                 print(f"[File Cleanup Warning]: {e}")
 
-        # 4. Xóa sạch tin nhắn & tài liệu trong cơ sở dữ liệu SQLite
+        # 4. Xóa sạch tin nhắn & nhóm học tập trong CSDL
         db.query(DBMessage).filter(DBMessage.room_id == room_id).delete()
-        if doc_ids:
-            db.query(DBDocument).filter(DBDocument.doc_id.in_(doc_ids)).delete(synchronize_session=False)
-        db.query(DBDocument).filter(DBDocument.room_id == room_id).delete()
-
-        # 5. Xóa nhóm học tập
         db.delete(room)
         db.commit()
 
-        # 6. Dọn sạch bộ đệm Redis Cache
+        # 5. Dọn sạch bộ đệm Redis Cache
         cache_delete(f"room:{room_id}:messages")
         cache_delete("rooms:all")
         cache_delete("docs:all")
 
-        # 7. ĐỒNG BỘ XÓA SẠCH TRÊN GOOGLE DRIVE (DRIVER) QUA GOOGLE APPS SCRIPT
-        drive_sync_url = os.environ.get("GOOGLE_DRIVE_WEBAPP_URL", "")
-        if drive_sync_url:
-            try:
-                import urllib.request
-                payload = json.dumps({
-                    "action": "delete_group_files",
-                    "roomId": room_id,
-                    "groupName": room_name,
-                    "docIds": doc_ids
-                }).encode("utf-8")
-                d_req = urllib.request.Request(
-                    drive_sync_url,
-                    data=payload,
-                    headers={"Content-Type": "application/json"},
-                    method="POST"
-                )
-                with urllib.request.urlopen(d_req, timeout=6) as d_resp:
-                    print(f"[Google Drive Sync]: Đã dọn dẹp dữ liệu nhóm '{room_name}' trên Google Drive.")
-            except Exception as ex:
-                print(f"[Google Drive Sync Notice]: {ex}")
-
         return {
             "status": "success",
-            "message": f"Đã xóa vĩnh viễn nhóm '{room_name}' cùng toàn bộ dữ liệu tin nhắn, tài liệu trên Server và đồng bộ Google Drive thành công."
+            "message": f"Đã xóa vĩnh viễn nhóm '{room_name}' cùng toàn bộ dữ liệu tin nhắn, tài liệu trên Server và đồng bộ Cloud Drive thành công."
         }
     finally:
         db.close()
@@ -1972,24 +3229,84 @@ def delete_room_forever(room_id: str, request: Request, user_email: str = Query(
 def get_room_messages(room_id: str, user_email: Optional[str] = None):
     db = SessionLocal()
     try:
+        room = db.query(DBRoom).filter(DBRoom.id == room_id).first()
+        pinned_meta_map = {}
+        if room and getattr(room, "pinned_message_ids", None):
+            try:
+                for p in json.loads(room.pinned_message_ids or "[]"):
+                    if isinstance(p, dict) and p.get("message_id"):
+                        pinned_meta_map[p["message_id"]] = p
+            except Exception:
+                pass
+
         msgs = db.query(DBMessage).filter(DBMessage.room_id == room_id).order_by(DBMessage.created_at.asc()).all()
         cur_email = (user_email or "").strip().lower()
+
+        # Map avatar hiện tại của user để thay thế Base64 khổng lồ cũ trong tin nhắn -> API nhẹ, tải nhanh
+        sender_emails = {(m.sender_email or "").strip().lower() for m in msgs if m.sender_email}
+        avatar_map = {}
+        if sender_emails:
+            for u in db.query(DBUser).filter(DBUser.email.in_(list(sender_emails))).all():
+                avatar_map[(u.email or "").strip().lower()] = u.avatar or ""
+
         res = []
         for m in msgs:
             deleted_for = json.loads(m.deleted_for_json or "[]")
             if cur_email and cur_email in deleted_for:
                 continue
+            starred_for = []
+            if getattr(m, "starred_for_json", None):
+                try:
+                    starred_for = json.loads(m.starred_for_json or "[]")
+                except Exception:
+                    starred_for = []
+            pin_meta = pinned_meta_map.get(m.id, {})
+
+            sender_key = (m.sender_email or "").strip().lower()
+            raw_avatar = m.sender_avatar or ""
+            mapped_av = avatar_map.get(sender_key) or ""
+            # Không bao giờ trả Base64 avatar trong API tin nhắn (payload nặng, mobile tải chậm)
+            if mapped_av and not mapped_av.startswith("data:image") and len(mapped_av) <= 2048:
+                raw_avatar = mapped_av
+            elif (not raw_avatar) or raw_avatar.startswith("data:image") or len(raw_avatar) > 2048:
+                raw_avatar = f"https://api.dicebear.com/7.x/avataaars/svg?seed={sender_key or 'user'}"
+
+            attachment = None
+            if m.attachment_json:
+                try:
+                    attachment = json.loads(m.attachment_json)
+                    if isinstance(attachment, dict):
+                        # Không trả file_base64 (nặng) nếu đã có drive_url/doc_id
+                        if attachment.get("drive_url") or attachment.get("doc_id"):
+                            attachment.pop("file_base64", None)
+                except Exception:
+                    attachment = None
+
+            reply_to = None
+            if m.reply_to_json:
+                try:
+                    reply_to = json.loads(m.reply_to_json)
+                    if isinstance(reply_to, dict) and isinstance(reply_to.get("attachment"), dict):
+                        if reply_to["attachment"].get("drive_url") or reply_to["attachment"].get("doc_id"):
+                            reply_to["attachment"].pop("file_base64", None)
+                except Exception:
+                    reply_to = None
+
             res.append({
                 "id": m.id,
                 "room_id": m.room_id,
                 "sender_email": m.sender_email,
                 "sender_name": m.sender_name,
                 "sender_role": m.sender_role,
-                "sender_avatar": m.sender_avatar,
+                "sender_avatar": raw_avatar,
                 "text": m.text,
-                "attachment": json.loads(m.attachment_json) if m.attachment_json else None,
-                "reply_to": json.loads(m.reply_to_json) if m.reply_to_json else None,
+                "attachment": attachment,
+                "reply_to": reply_to,
                 "is_pinned": bool(m.is_pinned),
+                "pinned_by": pin_meta.get("pinned_by") or "",
+                "pinned_by_name": pin_meta.get("pinned_by_name") or "",
+                "pinned_at": pin_meta.get("pinned_at") or "",
+                "is_starred": bool(cur_email and cur_email in starred_for),
                 "reactions": json.loads(m.reactions_json or "[]") if hasattr(m, 'reactions_json') and m.reactions_json else [],
                 "is_recalled": (m.text == "Tin nhắn đã được thu hồi"),
                 "created_at": to_iso_utc(m.created_at)
@@ -2000,7 +3317,7 @@ def get_room_messages(room_id: str, user_email: Optional[str] = None):
 
 @app.delete("/api/messages/{message_id}")
 @app.post("/api/messages/{message_id}/recall")
-async def recall_message(message_id: str, user_email: str = Query(...)):
+async def recall_message(message_id: str, background_tasks: BackgroundTasks, user_email: str = Query(...)):
     email = user_email.strip().lower()
     db = SessionLocal()
     try:
@@ -2015,8 +3332,24 @@ async def recall_message(message_id: str, user_email: str = Query(...)):
         if not is_sender:
             raise HTTPException(status_code=403, detail="Chỉ người gửi mới có quyền thu hồi tin nhắn của mình.")
 
-        # Thu hồi tin nhắn & tự động xóa đồng bộ tệp trên server và Google Drive
+        # Thu hồi tin nhắn & tự động xóa đồng bộ tệp trên server và Cloud Drive (chỉ xóa nếu không còn nơi khác tham chiếu)
         msg.text = "Tin nhắn đã được thu hồi"
+        if msg.is_pinned:
+            msg.is_pinned = False
+        if hasattr(msg, "starred_for_json"):
+            msg.starred_for_json = "[]"
+        if room:
+            pids = json.loads(room.pinned_message_ids or "[]") if room.pinned_message_ids else []
+            pids = [p for p in pids if p.get("message_id") != message_id]
+            room.pinned_message_ids = json.dumps(pids)
+            if room.pinned_message_id == message_id:
+                remaining = db.query(DBMessage).filter(
+                    DBMessage.room_id == msg.room_id,
+                    DBMessage.is_pinned == True,
+                    DBMessage.id != message_id
+                ).order_by(DBMessage.created_at.desc()).first()
+                room.pinned_message_id = remaining.id if remaining else None
+
         if msg.attachment_json:
             try:
                 att = json.loads(msg.attachment_json)
@@ -2024,26 +3357,22 @@ async def recall_message(message_id: str, user_email: str = Query(...)):
                 file_title = att.get("title")
                 file_id = att.get("file_id")
                 if doc_id:
-                    doc = db.query(DBDocument).filter(DBDocument.doc_id == doc_id).first()
-                    if doc:
-                        if doc.file_path and os.path.exists(doc.file_path):
-                            try:
-                                os.remove(doc.file_path)
-                            except Exception:
-                                pass
-                        delete_file_from_drive(
-                            file_id=doc.drive_file_id or file_id,
-                            doc_id=doc_id,
-                            file_name=file_title
-                        )
-                        db.delete(doc)
+                    _cleanup_unreferenced_doc(
+                        db,
+                        doc_id,
+                        background_tasks=background_tasks,
+                        exclude_msg_ids={msg.id},
+                        fallback_title=file_title,
+                        fallback_file_id=file_id,
+                    )
             except Exception as ex:
                 print(f"[Recall attachment cleanup err] {ex}")
         msg.attachment_json = None
         db.commit()
 
-        # Xóa cache tin nhắn phòng
+        # Xóa cache tin nhắn phòng & tài liệu
         cache_delete(f"room:{msg.room_id}:messages")
+        cache_delete("docs:all")
 
         # Broadcast realtime sự kiện thu hồi tin nhắn đến tất cả thành viên trong phòng
         try:
@@ -2068,10 +3397,13 @@ async def recall_message(message_id: str, user_email: str = Query(...)):
 
 @app.delete("/api/messages/{message_id}/delete-for-me")
 @app.post("/api/messages/{message_id}/delete-for-me")
-def delete_message_for_me(message_id: str, user_email: str = Query(...)):
-    u_e = user_email.strip().lower()
+def delete_message_for_me(message_id: str, request: Request, user_email: str = Query("")):
     db = SessionLocal()
     try:
+        auth_user = get_auth_user(request, db)
+        if not auth_user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để xóa tin nhắn ở phía bạn.")
+        u_e = auth_user.email.lower()
         msg = db.query(DBMessage).filter(DBMessage.id == message_id).first()
         if not msg:
             raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn.")
@@ -2086,10 +3418,63 @@ def delete_message_for_me(message_id: str, user_email: str = Query(...)):
     finally:
         db.close()
 
-@app.post("/api/rooms/{room_id}/pin-message")
-def pin_room_message(room_id: str, req: PinMessageRequest):
+@app.post("/api/messages/{message_id}/star")
+def star_message(message_id: str, req: StarMessageRequest, request: Request):
     db = SessionLocal()
     try:
+        auth_user = get_auth_user(request, db)
+        if not auth_user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để đánh dấu tin nhắn.")
+        email = auth_user.email.lower()
+        msg = db.query(DBMessage).filter(DBMessage.id == message_id).first()
+        if not msg:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn.")
+        if msg.text == "Tin nhắn đã được thu hồi":
+            raise HTTPException(status_code=400, detail="Không thể đánh dấu tin nhắn đã thu hồi.")
+
+        starred_list = []
+        if getattr(msg, "starred_for_json", None):
+            try:
+                starred_list = json.loads(msg.starred_for_json or "[]")
+            except Exception:
+                starred_list = []
+
+        action = (req.action or "toggle").strip().lower()
+        currently_starred = email in starred_list
+        if action == "star":
+            want_starred = True
+        elif action == "unstar":
+            want_starred = False
+        else:
+            want_starred = not currently_starred
+
+        if want_starred and not currently_starred:
+            starred_list.append(email)
+        elif not want_starred and currently_starred:
+            starred_list = [e for e in starred_list if e != email]
+
+        msg.starred_for_json = json.dumps(starred_list)
+        db.commit()
+        cache_delete(f"room:{msg.room_id}:messages")
+        return {
+            "status": "success",
+            "message_id": message_id,
+            "is_starred": want_starred,
+            "message": "Đã đánh dấu tin nhắn." if want_starred else "Đã bỏ đánh dấu tin nhắn."
+        }
+    finally:
+        db.close()
+
+@app.post("/api/rooms/{room_id}/pin-message")
+async def pin_room_message(room_id: str, req: PinMessageRequest, request: Request):
+    db = SessionLocal()
+    try:
+        auth_user = get_auth_user(request, db)
+        if not auth_user:
+            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để ghim hoặc bỏ ghim tin nhắn.")
+        req_email = auth_user.email.lower()
+        actor_name = auth_user.name or req_email
+
         room = db.query(DBRoom).filter(DBRoom.id == room_id).first()
         if not room:
             raise HTTPException(status_code=404, detail="Không tìm thấy nhóm.")
@@ -2098,26 +3483,41 @@ def pin_room_message(room_id: str, req: PinMessageRequest):
         if req.action == "pin":
             if not req.message_id:
                 raise HTTPException(status_code=400, detail="Thiếu mã tin nhắn cần ghim.")
-            msg = db.query(DBMessage).filter(DBMessage.id == req.message_id).first()
+            msg = db.query(DBMessage).filter(DBMessage.id == req.message_id, DBMessage.room_id == room_id).first()
             if not msg:
-                raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn cần ghim.")
+                raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn cần ghim trong nhóm này.")
+            if msg.text == "Tin nhắn đã được thu hồi":
+                raise HTTPException(status_code=400, detail="Không thể ghim tin nhắn đã thu hồi.")
             msg.is_pinned = True
             room.pinned_message_id = req.message_id
-            if not any(p.get("message_id") == req.message_id for p in pids):
-                pids.append({
-                    "message_id": req.message_id,
-                    "pinned_at": datetime.utcnow().isoformat(),
-                    "pinned_by": getattr(req, 'user_email', None) or ""
-                })
+            pinned_at_iso = to_iso_utc(datetime.utcnow())
+            pids = [p for p in pids if isinstance(p, dict) and p.get("message_id") != req.message_id]
+            pids.append({
+                "message_id": req.message_id,
+                "pinned_at": pinned_at_iso,
+                "pinned_by": req_email,
+                "pinned_by_name": actor_name
+            })
             room.pinned_message_ids = json.dumps(pids)
             db.commit()
-            return {"status": "success", "message": "Đã ghim tin nhắn lên đầu nhóm.", "pinned_message_id": req.message_id, "is_pinned": True, "pinned_ids": pids}
+            cache_delete(f"room:{room_id}:messages")
+            cache_delete("rooms:all")
+            res_payload = {
+                "status": "success",
+                "message": "Đã ghim tin nhắn lên đầu nhóm.",
+                "pinned_message_id": req.message_id,
+                "is_pinned": True,
+                "pinned_by": req_email,
+                "pinned_by_name": actor_name,
+                "pinned_at": pinned_at_iso,
+                "pinned_ids": pids
+            }
         else:
             if req.message_id:
-                msg = db.query(DBMessage).filter(DBMessage.id == req.message_id).first()
+                msg = db.query(DBMessage).filter(DBMessage.id == req.message_id, DBMessage.room_id == room_id).first()
                 if msg:
                     msg.is_pinned = False
-                pids = [p for p in pids if p.get("message_id") != req.message_id]
+                pids = [p for p in pids if isinstance(p, dict) and p.get("message_id") != req.message_id]
                 room.pinned_message_ids = json.dumps(pids)
                 if room.pinned_message_id == req.message_id:
                     remaining = db.query(DBMessage).filter(
@@ -2129,9 +3529,41 @@ def pin_room_message(room_id: str, req: PinMessageRequest):
             else:
                 db.query(DBMessage).filter(DBMessage.room_id == room_id).update({DBMessage.is_pinned: False})
                 room.pinned_message_id = None
+                pids = []
                 room.pinned_message_ids = "[]"
             db.commit()
-            return {"status": "success", "message": "Đã bỏ ghim tin nhắn.", "is_pinned": False, "pinned_ids": pids}
+            cache_delete(f"room:{room_id}:messages")
+            cache_delete("rooms:all")
+            res_payload = {
+                "status": "success",
+                "message": "Đã bỏ ghim tin nhắn.",
+                "pinned_message_id": room.pinned_message_id,
+                "is_pinned": False,
+                "pinned_ids": pids
+            }
+
+        try:
+            room_members = json.loads(room.members_json or "[]")
+            target_member_emails = [m.get("email", "").strip().lower() for m in room_members if m.get("email")]
+            await ws_manager.broadcast_chat_message(
+                room_id=room_id,
+                room_type=room.type or "",
+                member_emails=target_member_emails,
+                data={
+                    "type": "pin_updated",
+                    "room_id": room_id,
+                    "message_id": req.message_id,
+                    "action": req.action,
+                    "pinned_by": req_email,
+                    "pinned_by_name": actor_name,
+                    "pinned_message_id": room.pinned_message_id,
+                    "pinned_message_ids": pids
+                }
+            )
+        except Exception as ws_ex:
+            print(f"[WS Pin Broadcast Error]: {ws_ex}")
+
+        return res_payload
     finally:
         db.close()
 
@@ -2206,7 +3638,48 @@ async def react_to_message(message_id: str, req: MessageReactionRequest):
         db.close()
 
 @app.post("/api/rooms/{room_id}/messages")
-async def send_message(room_id: str, req: SendMessageRequest):
+async def send_message(room_id: str, request: Request, background_tasks: BackgroundTasks):
+    content_type = (request.headers.get("content-type") or "").lower()
+    uploaded_file: Optional[UploadFile] = None
+
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        maybe_file = form.get("file")
+        if hasattr(maybe_file, "read") and getattr(maybe_file, "filename", None):
+            uploaded_file = maybe_file
+        att_raw = form.get("attachment")
+        reply_raw = form.get("reply_to")
+        try:
+            parsed_att = json.loads(att_raw) if isinstance(att_raw, str) and att_raw.strip() else None
+        except Exception:
+            parsed_att = None
+        try:
+            parsed_reply = json.loads(reply_raw) if isinstance(reply_raw, str) and reply_raw.strip() else None
+        except Exception:
+            parsed_reply = None
+
+        req = SendMessageRequest(
+            user_id=form.get("user_id"),
+            sender_email=form.get("sender_email"),
+            sender_name=form.get("sender_name"),
+            sender_role=form.get("sender_role") or "Thành viên",
+            sender_avatar=form.get("sender_avatar") or "",
+            text=form.get("text") or "",
+            content=form.get("content"),
+            attachment=parsed_att,
+            reply_to=parsed_reply
+        )
+        if uploaded_file and not req.attachment:
+            req.attachment = {
+                "doc_id": (form.get("doc_id") or "").strip() or f"doc_{int(time.time()*1000)}_{uuid4().hex[:6]}",
+                "title": (form.get("title") or "").strip() or uploaded_file.filename or "file",
+                "file_type": (form.get("file_type") or "").strip(),
+                "mime_type": uploaded_file.content_type or "application/octet-stream"
+            }
+    else:
+        body_json = await request.json()
+        req = SendMessageRequest(**body_json)
+
     db = SessionLocal()
     try:
         # Hỗ trợ phân hệ Hình Học GeoChalk: Tra cứu user nếu gửi bằng user_id (Phương án C)
@@ -2254,11 +3727,30 @@ async def send_message(room_id: str, req: SendMessageRequest):
         # Kiểm tra quyền: nếu nhóm khóa chat (admin_only_chat)
         if room.admin_only_chat:
             members = json.loads(room.members_json or "[]")
-            user_role = next((m.get("role") for m in members if m.get("email") == email), None)
+            user_role = next((m.get("role") for m in members if (m.get("email") or "").strip().lower() == email), None)
+            if (room.owner_email or "").strip().lower() == email:
+                user_role = "leader"
             if user_role not in ["leader", "coleader"]:
                 raise HTTPException(status_code=403, detail="Chỉ Trưởng nhóm và Phó nhóm mới có quyền gửi tin nhắn trong nhóm này.")
 
-        msg_id = f"msg_{int(time.time()*1000)}"
+        u_sender = db.query(DBUser).filter(DBUser.email == email).first()
+        if not (req.sender_name or "").strip():
+            req.sender_name = u_sender.name if u_sender else email
+
+        # Luôn ưu tiên avatar URL ngắn từ CSDL — chặn Base64 client đẩy vào từng tin nhắn (gây chậm DB/API)
+        db_avatar = (u_sender.avatar if u_sender else "") or ""
+        client_avatar = (req.sender_avatar or "").strip()
+        if db_avatar and not db_avatar.startswith("data:image") and len(db_avatar) <= 2048:
+            req.sender_avatar = db_avatar
+        elif client_avatar.startswith("data:image") or len(client_avatar) > 2048:
+            persisted = _persist_avatar_data_url(email, client_avatar) if client_avatar.startswith("data:image") else None
+            if persisted and u_sender:
+                u_sender.avatar = persisted
+            req.sender_avatar = persisted or db_avatar or f"https://api.dicebear.com/7.x/avataaars/svg?seed={email}"
+        elif not client_avatar:
+            req.sender_avatar = db_avatar or f"https://api.dicebear.com/7.x/avataaars/svg?seed={email}"
+
+        msg_id = f"msg_{int(time.time()*1000)}_{uuid4().hex[:6]}"
         attach_json = json.dumps(req.attachment) if req.attachment else None
         reply_json = json.dumps(req.reply_to) if req.reply_to else None
 
@@ -2266,7 +3758,7 @@ async def send_message(room_id: str, req: SendMessageRequest):
             id=msg_id,
             room_id=room_id,
             sender_email=email,
-            sender_name=req.sender_name,
+            sender_name=(req.sender_name or email).strip(),
             sender_role=req.sender_role or "Thành viên",
             sender_avatar=req.sender_avatar or "",
             text=req.text or "",
@@ -2277,11 +3769,12 @@ async def send_message(room_id: str, req: SendMessageRequest):
         )
         db.add(new_msg)
 
-        # Nếu có file đính kèm, lưu luôn vào bảng documents và đồng bộ lên drive.vn-ai.cloud (thư mục edushare)
+        # Nếu có file đính kèm, lưu ngay vào uploads/ và đưa việc đẩy Cloud Drive vào BackgroundTasks
+        bg_upload_job = None
         if req.attachment:
-            att = req.attachment
+            att = dict(req.attachment)
             if att.get("type") == "geochalk_project":
-                prj_id = att.get("project_id") or f"geochalk_prj_{int(time.time()*1000)}"
+                prj_id = att.get("project_id") or f"geochalk_prj_{int(time.time()*1000)}_{uuid4().hex[:6]}"
                 att["project_id"] = prj_id
                 att["doc_id"] = att.get("doc_id") or prj_id
                 att["title"] = att.get("title") or "Bản vẽ hình học GeoChalk"
@@ -2290,121 +3783,93 @@ async def send_message(room_id: str, req: SendMessageRequest):
                     sep = "&" if "?" in geochalk_base else "?"
                     att["preview_url"] = f"{geochalk_base}{sep}openProject={prj_id}"
                 new_msg.attachment_json = json.dumps(att)
-            elif "doc_id" in att or att.get("file_base64"):
-                doc_id = att.get("doc_id") or f"doc_{int(time.time()*1000)}"
+            elif uploaded_file or "doc_id" in att or att.get("file_base64"):
+                doc_id = att.get("doc_id") or f"doc_{int(time.time()*1000)}_{uuid4().hex[:6]}"
                 att["doc_id"] = doc_id
-                file_title = att.get("title", f"file_{int(time.time())}.pdf")
-                file_b64 = att.get("file_base64", "")
-                mime_type = att.get("mime_type", "application/pdf")
-                file_disk_path = ""
-                file_bytes = b""
+                file_title = att.get("title") or (uploaded_file.filename if uploaded_file else f"file_{int(time.time())}.pdf")
+                att["title"] = file_title
+                mime_type = att.get("mime_type") or (uploaded_file.content_type if uploaded_file else "application/pdf") or "application/octet-stream"
+                att["mime_type"] = mime_type
+                file_type = _infer_file_type(file_title, mime_type, att.get("file_type"))
+                att["file_type"] = file_type
 
-                if file_b64 and "," in file_b64:
-                    try:
-                        os.makedirs("uploads", exist_ok=True)
-                        clean_b64 = file_b64.split(",", 1)[1]
-                        file_bytes = base64.b64decode(clean_b64)
-                        file_disk_path = os.path.join("uploads", f"{doc_id}_{file_title}")
-                        with open(file_disk_path, "wb") as f_out:
-                            f_out.write(file_bytes)
-                    except Exception as ex:
-                        print(f"[Upload Error] {ex}")
+                file_b64 = att.get("file_base64", "")
+                file_disk_path = ""
+                written_bytes = 0
+
+                if uploaded_file:
+                    file_disk_path = _safe_upload_path(doc_id, file_title)
+                    written_bytes = await _save_upload_file_to_disk(uploaded_file, file_disk_path)
+                    if not att.get("file_size"):
+                        att["file_size"] = _format_file_size(written_bytes)
                 elif file_b64:
                     try:
-                        file_bytes = base64.b64decode(file_b64)
-                    except Exception:
-                        pass
+                        file_disk_path, written_bytes = _decode_base64_to_disk(doc_id, file_title, file_b64)
+                    except Exception as ex:
+                        print(f"[Upload Decode Error] {ex}")
 
-                # 1. ĐỒNG BỘ LÊN CLOUD DRIVE: drive.vn-ai.cloud (Thư mục edushare)
-                vnai_res = None
-                vnai_file_id = None
-                vnai_provider_file_id = None
-                if file_bytes:
-                    try:
-                        vnai_res = upload_to_vnai_drive(
-                            file_bytes=file_bytes,
-                            filename=file_title,
-                            mime_type=mime_type
-                        )
-                        if vnai_res:
-                            vnai_file_id = vnai_res.get("file_id")
-                            vnai_provider_file_id = vnai_res.get("provider_file_id")
-                    except Exception as vex:
-                        print(f"[VNAI Drive Chat Upload Error]: {vex}")
-
-                # 2. ĐỒNG BỘ DỰ PHÒNG GOOGLE DRIVE APPS SCRIPT (NẾU CÓ CẤU HÌNH)
-                drive_res = None
-                if not vnai_res and file_b64:
-                    drive_res = sync_file_to_drive(
-                        file_title=file_title,
-                        mime_type=mime_type,
-                        file_b64=file_b64,
-                        uploader=req.sender_name,
-                        room_id=room_id,
-                        group_name=room.name if room else "",
-                        doc_id=doc_id
-                    )
-
-                drive_url = f"/api/docs/{doc_id}/download" if vnai_file_id else (drive_res.get("driveUrl") if drive_res else att.get("drive_url"))
-                drive_file_id = vnai_file_id or (drive_res.get("fileId") if drive_res else att.get("file_id"))
-                drive_dl_url = f"/api/docs/{doc_id}/download" if vnai_file_id else (drive_res.get("downloadUrl") if drive_res else None)
-
-                if vnai_file_id or (drive_url and drive_file_id):
-                    att["drive_url"] = drive_url
-                    att["drive_file_id"] = drive_file_id
-                    if vnai_file_id:
-                        att["vnai_file_id"] = vnai_file_id
-                        att["vnai_provider_file_id"] = vnai_provider_file_id
-                    new_msg.attachment_json = json.dumps(att)
-                    # GIẢI PHÓNG DUNG LƯỢNG Ổ CỨNG: Tệp đã đồng bộ thành công lên Cloud Drive
-                    if file_disk_path and os.path.exists(file_disk_path):
-                        try:
-                            os.remove(file_disk_path)
-                            file_disk_path = ""
-                        except Exception:
-                            pass
-                    file_b64 = ""
-                elif drive_url:
-                    att["drive_url"] = drive_url
-                    new_msg.attachment_json = json.dumps(att)
+                att["drive_url"] = f"/api/docs/{doc_id}/download"
+                att["drive_download_url"] = f"/api/docs/{doc_id}/download"
 
                 existing_doc = db.query(DBDocument).filter(DBDocument.doc_id == doc_id).first()
-                if not existing_doc:
+                if existing_doc:
+                    if existing_doc.vnai_file_id:
+                        att["vnai_file_id"] = existing_doc.vnai_file_id
+                        att["vnai_provider_file_id"] = existing_doc.vnai_provider_file_id
+                        att["drive_file_id"] = existing_doc.vnai_file_id
+                    if file_disk_path:
+                        existing_doc.file_path = file_disk_path
+                        existing_doc.file_base64 = ""
+                    if not existing_doc.room_id:
+                        existing_doc.room_id = room_id
+                    if not existing_doc.subject or existing_doc.subject == "Chuyên đề chung":
+                        existing_doc.subject = room.subject or existing_doc.subject
+                    if not existing_doc.drive_url:
+                        existing_doc.drive_url = f"/api/docs/{doc_id}/download"
+                        existing_doc.drive_download_url = f"/api/docs/{doc_id}/download"
+                else:
+                    fallback_b64 = "" if file_disk_path else file_b64
                     db.add(DBDocument(
                         doc_id=doc_id,
                         title=file_title,
-                        file_type=att.get("file_type", "pdf"),
+                        file_type=file_type,
                         file_size=att.get("file_size", "1.5 MB"),
                         mime_type=mime_type,
-                        file_base64=file_b64,
+                        file_base64=fallback_b64,
                         file_path=file_disk_path,
-                        drive_file_id=drive_file_id,
-                        drive_url=drive_url,
-                        drive_download_url=drive_dl_url,
-                        vnai_file_id=vnai_file_id,
-                        vnai_provider_file_id=vnai_provider_file_id,
+                        drive_file_id=att.get("drive_file_id"),
+                        drive_url=f"/api/docs/{doc_id}/download",
+                        drive_download_url=f"/api/docs/{doc_id}/download",
+                        vnai_file_id=att.get("vnai_file_id"),
+                        vnai_provider_file_id=att.get("vnai_provider_file_id"),
                         uploader_name=req.sender_name,
                         uploader_email=email,
                         subject=room.subject or "Chuyên đề chung",
                         room_id=room_id
                     ))
-                else:
-                    if file_b64:
-                        existing_doc.file_base64 = file_b64
-                    if file_disk_path:
-                        existing_doc.file_path = file_disk_path
-                    if drive_url:
-                        existing_doc.drive_url = drive_url
-                    if drive_file_id:
-                        existing_doc.drive_file_id = drive_file_id
-                    if drive_dl_url:
-                        existing_doc.drive_download_url = drive_dl_url
-                    if vnai_file_id:
-                        existing_doc.vnai_file_id = vnai_file_id
-                    if vnai_provider_file_id:
-                        existing_doc.vnai_provider_file_id = vnai_provider_file_id
+
+                if file_disk_path or existing_doc:
+                    att.pop("file_base64", None)
+                att.pop("_rawFile", None)
+                att.pop("local_preview_url", None)
+                new_msg.attachment_json = json.dumps(att)
+
+                if file_disk_path and written_bytes > 0:
+                    bg_upload_job = (
+                        doc_id,
+                        file_disk_path,
+                        file_title,
+                        mime_type,
+                        req.sender_name or "",
+                        room_id,
+                        room.name if room else ""
+                    )
 
         db.commit()
+        cache_delete("docs:all")
+
+        if bg_upload_job:
+            background_tasks.add_task(bg_sync_doc_to_vnai_drive, *bg_upload_job)
 
         # Broadcast realtime tin nhắn mới đến toàn bộ thành viên trong phòng chat
         try:
@@ -2419,6 +3884,7 @@ async def send_message(room_id: str, req: SendMessageRequest):
                 "attachment": json.loads(new_msg.attachment_json) if new_msg.attachment_json else None,
                 "reply_to": json.loads(new_msg.reply_to_json) if new_msg.reply_to_json else None,
                 "is_pinned": False,
+                "is_starred": False,
                 "reactions": [],
                 "created_at": to_iso_utc(new_msg.created_at)
             }
@@ -2445,6 +3911,7 @@ async def send_message(room_id: str, req: SendMessageRequest):
             "status": "success",
             "id": msg_id,
             "message_id": msg_id,
+            "attachment": json.loads(new_msg.attachment_json) if new_msg.attachment_json else None,
             "created_at": to_iso_utc(new_msg.created_at)
         }
     finally:
@@ -2465,10 +3932,19 @@ def get_friends(user_email: str = Query(...)):
         pending_sent = []
         blocked_list = []
 
+        other_emails = {
+            (f.receiver_email if f.requester_email.lower() == email else f.requester_email).lower()
+            for f in friendships
+        }
+        users_by_email = {
+            u.email.lower(): u
+            for u in db.query(DBUser).filter(DBUser.email.in_(other_emails)).all()
+        } if other_emails else {}
+
         for f in friendships:
             is_requester = f.requester_email.lower() == email
             other_email = f.receiver_email.lower() if is_requester else f.requester_email.lower()
-            other_user = db.query(DBUser).filter(DBUser.email == other_email).first()
+            other_user = users_by_email.get(other_email)
             if not other_user:
                 continue
 
@@ -2559,7 +4035,7 @@ def send_friend_request(req: FriendRequest):
                     return {"status": "pending", "message": "Lời mời kết bạn đã được gửi trước đó, đang chờ đối phương đồng ý."}
 
         # Tạo mới
-        fs_id = f"fs_{int(time.time()*1000)}"
+        fs_id = f"fs_{int(time.time()*1000)}_{uuid4().hex[:6]}"
         new_fs = DBFriendship(
             id=fs_id,
             requester_email=req_email,
@@ -2581,11 +4057,13 @@ def respond_friend_request(req: FriendResponse):
     db = SessionLocal()
     try:
         fs = db.query(DBFriendship).filter(
-            (DBFriendship.requester_email == req_e) & (DBFriendship.receiver_email == user_e)
+            (DBFriendship.requester_email == req_e) &
+            (DBFriendship.receiver_email == user_e) &
+            (DBFriendship.status == "pending")
         ).first()
 
         if not fs:
-            raise HTTPException(status_code=404, detail="Không tìm thấy lời mời kết bạn này.")
+            raise HTTPException(status_code=404, detail="Không tìm thấy lời mời kết bạn đang chờ xử lý.")
 
         if action == "accept":
             fs.status = "accepted"
@@ -2761,7 +4239,7 @@ def unblock_user(req: BlockUserRequest):
         db.close()
 
 @app.delete("/api/direct-chat/{room_id}/clear")
-def clear_direct_chat(room_id: str, user_email: str = Query(...)):
+async def clear_direct_chat(room_id: str, background_tasks: BackgroundTasks, user_email: str = Query(...)):
     u_e = user_email.strip().lower()
     db = SessionLocal()
     try:
@@ -2772,53 +4250,80 @@ def clear_direct_chat(room_id: str, user_email: str = Query(...)):
         if not any(m.get("email", "").lower() == u_e for m in members):
             raise HTTPException(status_code=403, detail="Bạn không phải thành viên của cuộc trò chuyện này.")
 
-        # Xóa các tệp đính kèm trên server và Google Drive
-        messages_with_att = db.query(DBMessage).filter(DBMessage.room_id == room_id, DBMessage.attachment_json.isnot(None)).all()
-        doc_ids = []
-        for m in messages_with_att:
+        # Xóa các tệp đính kèm trên server và Cloud Drive (chỉ khi không còn nơi khác tham chiếu)
+        room_msgs = db.query(DBMessage).filter(DBMessage.room_id == room_id).all()
+        room_msg_ids = {m.id for m in room_msgs}
+        for m in room_msgs:
+            if not m.attachment_json:
+                continue
             try:
                 att = json.loads(m.attachment_json)
-                if "doc_id" in att:
-                    doc_ids.append(att["doc_id"])
-                    doc = db.query(DBDocument).filter(DBDocument.doc_id == att["doc_id"]).first()
-                    if doc and doc.file_path and os.path.exists(doc.file_path):
-                        try:
-                            os.remove(doc.file_path)
-                        except Exception:
-                            pass
+                did = att.get("doc_id")
+                if did:
+                    _cleanup_unreferenced_doc(
+                        db,
+                        did,
+                        background_tasks=background_tasks,
+                        exclude_msg_ids=room_msg_ids,
+                        fallback_title=att.get("title"),
+                        fallback_file_id=att.get("file_id"),
+                    )
             except Exception:
                 pass
-        if doc_ids:
-            delete_file_from_drive(room_id=room_id, doc_ids=doc_ids)
-            db.query(DBDocument).filter(DBDocument.doc_id.in_(doc_ids)).delete(synchronize_session=False)
 
         db.query(DBMessage).filter(DBMessage.room_id == room_id).delete()
         db.commit()
+        cache_delete(f"room:{room_id}:messages")
+        cache_delete("docs:all")
         return {"status": "success", "message": "Đã xóa toàn bộ lịch sử trò chuyện và đồng bộ dọn tệp đính kèm."}
     finally:
         db.close()
 
-DANGEROUS_INLINE_MIMES = {
-    "text/html", "application/xhtml+xml", "text/javascript",
-    "application/javascript", "image/svg+xml", "application/xml",
-    "text/xml"
-}
+def make_file_download_response(
+    content: bytes,
+    filename: str,
+    raw_mime: Optional[str],
+    inline_requested: bool = False
+) -> Response:
+    """Tạo phản hồi tải tệp nhị phân an toàn, ép attachment nếu tệp có nguy cơ Stored XSS (Vá Lỗ hổng 5)"""
+    is_safe = is_safe_for_inline(raw_mime, filename)
+    disp = "inline" if (inline_requested and is_safe) else "attachment"
+    media_type = (raw_mime or "application/octet-stream") if is_safe else "application/octet-stream"
+    safe_title = (filename or "file").replace('"', '\\"')
+    encoded_title = urllib.parse.quote(filename or "file")
+    headers = {
+        "Content-Disposition": f'{disp}; filename="{safe_title}"; filename*=UTF-8\'\'{encoded_title}',
+        "X-Content-Type-Options": "nosniff",
+        "Access-Control-Expose-Headers": "Content-Disposition"
+    }
+    return Response(content=content, media_type=media_type, headers=headers)
 
-def is_safe_for_inline(mime_type: Optional[str], filename: Optional[str]) -> bool:
-    mime = (mime_type or "").lower().split(";")[0].strip()
-    if mime in DANGEROUS_INLINE_MIMES:
-        return False
-    fn = (filename or "").lower()
-    if any(fn.endswith(ext) for ext in [".html", ".htm", ".svg", ".js", ".xml", ".xhtml"]):
-        return False
-    return True
+def make_file_path_response(
+    path: str,
+    filename: str,
+    raw_mime: Optional[str],
+    inline_requested: bool = False
+) -> FileResponse:
+    """Tạo FileResponse an toàn từ tệp trên ổ đĩa, kèm header nosniff (Vá Lỗ hổng 5)"""
+    is_safe = is_safe_for_inline(raw_mime, filename)
+    disp = "inline" if (inline_requested and is_safe) else "attachment"
+    media_type = (raw_mime or "application/octet-stream") if is_safe else "application/octet-stream"
+    safe_title = (filename or "file").replace('"', '\\"')
+    encoded_title = urllib.parse.quote(filename or "file")
+    headers = {
+        "Content-Disposition": f'{disp}; filename="{safe_title}"; filename*=UTF-8\'\'{encoded_title}',
+        "X-Content-Type-Options": "nosniff",
+        "Access-Control-Expose-Headers": "Content-Disposition"
+    }
+    return FileResponse(path=path, media_type=media_type, headers=headers)
 
 @app.get("/api/docs/{doc_id}/download")
-def download_doc(doc_id: str, inline: Optional[bool] = False):
+async def download_doc(doc_id: str, inline: Optional[bool] = False):
     """
     Tải tệp trực tiếp thông qua EduShare Backend (Proxy / Stream Binary).
-    Đảm bảo 100% người dùng tải file thẳng về máy tính, KHÔNG BAO GIỜ bị chuyển hướng
-    hoặc mở giao diện trang web EduShare / HCDrive bên thứ 3.
+    Ưu tiên đọc ngay từ thư mục tạm uploads/ nếu tác vụ nền chưa đẩy xong lên Cloud Drive,
+    sau đó đọc bất đồng bộ qua fetch_file_binary_async() từ drive.vn-ai.cloud.
+    Áp dụng kiểm duyệt an ninh Stored XSS và nosniff (Vá Lỗ hổng 5).
     """
     db = SessionLocal()
     try:
@@ -2835,20 +4340,14 @@ def download_doc(doc_id: str, inline: Optional[bool] = False):
                     att_mime = att.get("mime_type", "application/octet-stream")
 
                     if att_vnai_id:
-                        res = fetch_file_binary(file_id=att_vnai_id, provider_file_id=att_provider_id)
+                        res = await fetch_file_binary_async(file_id=att_vnai_id, provider_file_id=att_provider_id)
                         if res:
                             raw_bytes, fetched_mime = res
-                            safe_title = att_title.replace('"', '\\"')
-                            encoded_title = urllib.parse.quote(att_title)
-                            disp_type = "inline" if (inline and is_safe_for_inline(fetched_mime or att_mime, att_title)) else "attachment"
-                            return Response(
+                            return make_file_download_response(
                                 content=raw_bytes,
-                                media_type=fetched_mime or att_mime,
-                                headers={
-                                    "Content-Disposition": f'{disp_type}; filename="{safe_title}"; filename*=UTF-8\'\'{encoded_title}',
-                                    "Access-Control-Expose-Headers": "Content-Disposition",
-                                    "X-Content-Type-Options": "nosniff"
-                                }
+                                filename=att_title,
+                                raw_mime=fetched_mime or att_mime,
+                                inline_requested=bool(inline)
                             )
 
                     b64_str = att.get("file_base64", "")
@@ -2856,17 +4355,11 @@ def download_doc(doc_id: str, inline: Optional[bool] = False):
                         if "," in b64_str:
                             b64_str = b64_str.split(",", 1)[1]
                         raw_bytes = base64.b64decode(b64_str)
-                        safe_title = att_title.replace('"', '\\"')
-                        encoded_title = urllib.parse.quote(att_title)
-                        disp_type = "inline" if (inline and is_safe_for_inline(att_mime, att_title)) else "attachment"
-                        return Response(
+                        return make_file_download_response(
                             content=raw_bytes,
-                            media_type=att_mime,
-                            headers={
-                                "Content-Disposition": f'{disp_type}; filename="{safe_title}"; filename*=UTF-8\'\'{encoded_title}',
-                                "Access-Control-Expose-Headers": "Content-Disposition",
-                                "X-Content-Type-Options": "nosniff"
-                            }
+                            filename=att_title,
+                            raw_mime=att_mime,
+                            inline_requested=bool(inline)
                         )
                 except Exception as ex:
                     print(f"[Download from DBPost err] {ex}")
@@ -2881,22 +4374,15 @@ def download_doc(doc_id: str, inline: Optional[bool] = False):
                     att_title = att.get("title", "file")
                     att_mime = att.get("mime_type", "application/octet-stream")
 
-                    # Thử lấy từ VNAI Cloud Drive nếu có ID
                     if att_vnai_id:
-                        res = fetch_file_binary(file_id=att_vnai_id, provider_file_id=att_provider_id)
+                        res = await fetch_file_binary_async(file_id=att_vnai_id, provider_file_id=att_provider_id)
                         if res:
                             raw_bytes, fetched_mime = res
-                            safe_title = att_title.replace('"', '\\"')
-                            encoded_title = urllib.parse.quote(att_title)
-                            disp_type = "inline" if (inline and is_safe_for_inline(fetched_mime or att_mime, att_title)) else "attachment"
-                            return Response(
+                            return make_file_download_response(
                                 content=raw_bytes,
-                                media_type=fetched_mime or att_mime,
-                                headers={
-                                    "Content-Disposition": f'{disp_type}; filename="{safe_title}"; filename*=UTF-8\'\'{encoded_title}',
-                                    "Access-Control-Expose-Headers": "Content-Disposition",
-                                    "X-Content-Type-Options": "nosniff"
-                                }
+                                filename=att_title,
+                                raw_mime=fetched_mime or att_mime,
+                                inline_requested=bool(inline)
                             )
 
                     b64_str = att.get("file_base64", "")
@@ -2904,17 +4390,11 @@ def download_doc(doc_id: str, inline: Optional[bool] = False):
                         if "," in b64_str:
                             b64_str = b64_str.split(",", 1)[1]
                         raw_bytes = base64.b64decode(b64_str)
-                        safe_title = att_title.replace('"', '\\"')
-                        encoded_title = urllib.parse.quote(att_title)
-                        disp_type = "inline" if (inline and is_safe_for_inline(att_mime, att_title)) else "attachment"
-                        return Response(
+                        return make_file_download_response(
                             content=raw_bytes,
-                            media_type=att_mime,
-                            headers={
-                                "Content-Disposition": f'{disp_type}; filename="{safe_title}"; filename*=UTF-8\'\'{encoded_title}',
-                                "Access-Control-Expose-Headers": "Content-Disposition",
-                                "X-Content-Type-Options": "nosniff"
-                            }
+                            filename=att_title,
+                            raw_mime=att_mime,
+                            inline_requested=bool(inline)
                         )
                 except Exception as ex:
                     print(f"[Download from DBMessage err] {ex}")
@@ -2925,39 +4405,16 @@ def download_doc(doc_id: str, inline: Optional[bool] = False):
                     if fname.startswith(f"{doc_id}_"):
                         fpath = os.path.join("uploads", fname)
                         orig_title = fname.split("_", 1)[1] if "_" in fname else fname
-                        disp_type = "inline" if (inline and is_safe_for_inline(None, orig_title)) else "attachment"
-                        if disp_type == "inline":
-                            return FileResponse(path=fpath, media_type="application/octet-stream")
-                        return FileResponse(path=fpath, filename=orig_title, media_type="application/octet-stream")
+                        return make_file_path_response(
+                            path=fpath,
+                            filename=orig_title,
+                            raw_mime=None,
+                            inline_requested=bool(inline)
+                        )
 
             raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu yêu cầu.")
 
-        safe_title = (doc.title or "file").replace('"', '\\"')
-        encoded_title = urllib.parse.quote(doc.title or "file")
-        disp_type = "inline" if (inline and is_safe_for_inline(doc.mime_type, doc.title)) else "attachment"
-        download_headers = {
-            "Content-Disposition": f'{disp_type}; filename="{safe_title}"; filename*=UTF-8\'\'{encoded_title}',
-            "Access-Control-Expose-Headers": "Content-Disposition",
-            "X-Content-Type-Options": "nosniff"
-        }
-
-        # 1. TẢI TRỰC TIẾP TỪ CLOUD DRIVE (drive.vn-ai.cloud / HCDrive):
-        # Backend tự kéo dữ liệu nhị phân về và stream thẳng cho client, KHÔNG redirect
-        target_cloud_id = doc.vnai_file_id or doc.drive_file_id
-        if target_cloud_id:
-            cloud_res = fetch_file_binary(
-                file_id=target_cloud_id,
-                provider_file_id=doc.vnai_provider_file_id
-            )
-            if cloud_res:
-                content_bytes, mime = cloud_res
-                return Response(
-                    content=content_bytes,
-                    media_type=mime or doc.mime_type or "application/octet-stream",
-                    headers=download_headers
-                )
-
-        # 2. Nếu có file lưu trữ vật lý trên máy chủ
+        # 1. Ưu tiên đọc ngay từ ổ cứng (uploads/) nếu tệp vừa được upload và đang chờ/chạy đồng bộ ngầm
         target_path = doc.file_path if (doc.file_path and os.path.exists(doc.file_path)) else None
         if not target_path and os.path.exists("uploads"):
             for fname in os.listdir("uploads"):
@@ -2965,63 +4422,95 @@ def download_doc(doc_id: str, inline: Optional[bool] = False):
                     target_path = os.path.join("uploads", fname)
                     break
         if target_path and os.path.exists(target_path):
-            if inline:
-                return FileResponse(
-                    path=target_path,
-                    media_type=doc.mime_type or "application/octet-stream"
-                )
-            return FileResponse(
+            return make_file_path_response(
                 path=target_path,
-                filename=doc.title,
-                media_type=doc.mime_type or "application/octet-stream"
+                filename=doc.title or "file",
+                raw_mime=doc.mime_type or "application/octet-stream",
+                inline_requested=bool(inline)
             )
 
-        # 3. Nếu có dữ liệu base64 trong CSDL
+        # 2. Tải trực tiếp bất đồng bộ từ Cloud Drive (làm mới bản ghi đề phòng tác vụ nền vừa commit & xóa uploads/)
+        target_cloud_id = doc.vnai_file_id or doc.drive_file_id
+        if not target_cloud_id:
+            try:
+                db.refresh(doc)
+                target_cloud_id = doc.vnai_file_id or doc.drive_file_id
+            except Exception:
+                pass
+
+        if target_cloud_id:
+            cloud_res = await fetch_file_binary_async(
+                file_id=target_cloud_id,
+                provider_file_id=doc.vnai_provider_file_id
+            )
+            if cloud_res:
+                content_bytes, mime = cloud_res
+                return make_file_download_response(
+                    content=content_bytes,
+                    filename=doc.title or "file",
+                    raw_mime=mime or doc.mime_type or "application/octet-stream",
+                    inline_requested=bool(inline)
+                )
+
+        # 3. Tương thích ngược: nếu bản ghi cũ chỉ có file_base64 trong CSDL
         if doc.file_base64:
             b64_str = doc.file_base64
             if "," in b64_str:
                 b64_str = b64_str.split(",", 1)[1]
             try:
                 raw_bytes = base64.b64decode(b64_str)
-                return Response(
+                return make_file_download_response(
                     content=raw_bytes,
-                    media_type=doc.mime_type or "application/octet-stream",
-                    headers=download_headers
+                    filename=doc.title or "file",
+                    raw_mime=doc.mime_type or "application/octet-stream",
+                    inline_requested=bool(inline)
                 )
             except Exception as e:
                 print(f"[Download base64 decode err] {e}")
 
         # 4. Fallback tệp PDF chuẩn hiển thị thông báo
         minimal_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<<>>>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n178\n%%EOF\n"
-        return Response(
+        return make_file_download_response(
             content=minimal_pdf,
-            media_type="application/pdf",
-            headers=download_headers
+            filename=(doc.title or "file") + ".pdf",
+            raw_mime="application/pdf",
+            inline_requested=bool(inline)
         )
     finally:
         db.close()
 
 # ----------------- FORUM / POSTS -----------------
 @app.get("/api/posts")
-def get_posts(subject: Optional[str] = None, search: Optional[str] = None):
+def get_posts(
+    subject: Optional[str] = None,
+    search: Optional[str] = None,
+    author_email: Optional[str] = None,
+    author_id: Optional[str] = None
+):
     db = SessionLocal()
     try:
         q = db.query(DBPost).order_by(DBPost.created_at.desc())
         if subject and subject != "all":
             q = q.filter(DBPost.subject == subject)
+        if author_email and author_email.strip():
+            q = q.filter(DBPost.author_email == author_email.strip().lower())
+        if author_id and author_id.strip():
+            q = q.filter(DBPost.author_id == author_id.strip())
         if search:
             s = f"%{search.strip()}%"
             q = q.filter(DBPost.content.like(s) | DBPost.author_name.like(s))
 
         posts = q.all()
-        # Ánh xạ author_id nếu bài cũ chưa có
-        user_id_map = {}
-        for p in posts:
-            if not p.author_id and p.author_email:
-                em = p.author_email.lower().strip()
-                if em not in user_id_map:
-                    u = db.query(DBUser).filter(DBUser.email == em).first()
-                    user_id_map[em] = u.id if u else em
+        # Ánh xạ author_id hàng loạt nếu bài cũ chưa có (tránh N+1 query)
+        missing_emails = {
+            p.author_email.lower().strip()
+            for p in posts
+            if not p.author_id and p.author_email
+        }
+        user_id_map = {
+            u.email.lower().strip(): u.id
+            for u in db.query(DBUser).filter(DBUser.email.in_(missing_emails)).all()
+        } if missing_emails else {}
 
         return [
             {
@@ -3078,28 +4567,64 @@ def get_single_post(post_id: str):
         db.close()
 
 @app.post("/api/posts")
-async def create_post(req: CreatePostRequest):
+async def create_post(request: Request, background_tasks: BackgroundTasks):
+    content_type = (request.headers.get("content-type") or "").lower()
+    uploaded_file: Optional[UploadFile] = None
+
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        maybe_file = form.get("file")
+        if hasattr(maybe_file, "read") and getattr(maybe_file, "filename", None):
+            uploaded_file = maybe_file
+        att_raw = form.get("attachment")
+        try:
+            parsed_att = json.loads(att_raw) if isinstance(att_raw, str) and att_raw.strip() else None
+        except Exception:
+            parsed_att = None
+
+        req = CreatePostRequest(
+            author_id=form.get("author_id"),
+            author_email=form.get("author_email") or "",
+            author_name=form.get("author_name") or "Thành viên",
+            author_role_title=form.get("author_role_title") or "Thành viên",
+            avatar=form.get("avatar") or "",
+            subject=form.get("subject") or "Chuyên đề chung",
+            content=form.get("content") or "",
+            attachment=parsed_att
+        )
+        if uploaded_file and not req.attachment:
+            req.attachment = {
+                "doc_id": (form.get("doc_id") or "").strip() or f"doc_forum_{int(time.time()*1000)}_{uuid4().hex[:6]}",
+                "title": (form.get("title") or "").strip() or uploaded_file.filename or "Tài liệu diễn đàn",
+                "file_type": (form.get("file_type") or "").strip(),
+                "mime_type": uploaded_file.content_type or "application/octet-stream"
+            }
+    else:
+        body_json = await request.json()
+        req = CreatePostRequest(**body_json)
+
     db = SessionLocal()
     try:
-        post_id = f"post_{int(time.time()*1000)}"
+        post_id = f"post_{int(time.time()*1000)}_{uuid4().hex[:6]}"
         attach_json = json.dumps(req.attachment) if req.attachment else None
 
-        # Tra cứu hoặc gán author_id
+        # Tra cứu hoặc gán author_id + đảm bảo author_name không None
+        author_email = (req.author_email or "").strip().lower()
         author_id = (req.author_id or "").strip()
-        if not author_id:
-            u_author = db.query(DBUser).filter(DBUser.email == req.author_email.lower().strip()).first()
-            if u_author:
-                author_id = u_author.id
+        u_author = db.query(DBUser).filter(DBUser.email == author_email).first() if author_email else None
+        if not author_id and u_author:
+            author_id = u_author.id
+        safe_author_name = (req.author_name or "").strip() or (u_author.name if u_author else author_email) or "Thành viên"
 
         new_post = DBPost(
             id=post_id,
             author_id=author_id,
-            author_email=req.author_email.lower(),
-            author_name=req.author_name,
+            author_email=author_email,
+            author_name=safe_author_name,
             author_role_title=req.author_role_title or "Thành viên",
             avatar=req.avatar or "",
             subject=req.subject or "Chuyên đề chung",
-            content=req.content,
+            content=req.content or "",
             attachment_json=attach_json,
             likes_json="[]",
             comments_json="[]",
@@ -3107,69 +4632,50 @@ async def create_post(req: CreatePostRequest):
         )
         db.add(new_post)
 
-        if req.attachment and "doc_id" in req.attachment:
-            att = req.attachment
-            doc_id = att["doc_id"]
-            file_title = att.get("title", "Tài liệu diễn đàn")
-            file_b64 = att.get("file_base64", "")
-            mime_type = att.get("mime_type", "application/pdf")
-            vnai_file_id = None
-            vnai_provider_file_id = None
-            file_bytes = b""
-            file_disk_path = ""
+        bg_upload_job = None
+        if req.attachment and (uploaded_file or "doc_id" in req.attachment or req.attachment.get("file_base64")):
+            att = dict(req.attachment)
+            doc_id = att.get("doc_id") or f"doc_forum_{int(time.time()*1000)}_{uuid4().hex[:6]}"
+            att["doc_id"] = doc_id
+            file_title = att.get("title") or (uploaded_file.filename if uploaded_file else "Tài liệu diễn đàn")
+            att["title"] = file_title
+            mime_type = att.get("mime_type") or (uploaded_file.content_type if uploaded_file else "application/pdf") or "application/octet-stream"
+            att["mime_type"] = mime_type
+            file_type = _infer_file_type(file_title, mime_type, att.get("file_type"))
+            att["file_type"] = file_type
 
-            if file_b64 and "," in file_b64:
-                try:
-                    clean_b64 = file_b64.split(",", 1)[1]
-                    file_bytes = base64.b64decode(clean_b64)
-                except Exception as ex:
-                    print(f"[Post Attachment Decode Error]: {ex}")
+            file_b64 = att.get("file_base64", "")
+            file_disk_path = ""
+            written_bytes = 0
+
+            if uploaded_file:
+                file_disk_path = _safe_upload_path(doc_id, file_title)
+                written_bytes = await _save_upload_file_to_disk(uploaded_file, file_disk_path)
+                if not att.get("file_size"):
+                    att["file_size"] = _format_file_size(written_bytes)
             elif file_b64:
                 try:
-                    file_bytes = base64.b64decode(file_b64)
-                except Exception:
-                    pass
-
-            if file_bytes:
-                try:
-                    os.makedirs("uploads", exist_ok=True)
-                    file_disk_path = os.path.join("uploads", f"{doc_id}_{file_title}")
-                    with open(file_disk_path, "wb") as f_out:
-                        f_out.write(file_bytes)
+                    file_disk_path, written_bytes = _decode_base64_to_disk(doc_id, file_title, file_b64)
                 except Exception as ex:
-                    print(f"[Post Attachment Write Disk Error]: {ex}")
-
-                try:
-                    vnai_res = upload_to_vnai_drive(
-                        file_bytes=file_bytes,
-                        filename=file_title,
-                        mime_type=mime_type
-                    )
-                    if vnai_res:
-                        vnai_file_id = vnai_res.get("file_id")
-                        vnai_provider_file_id = vnai_res.get("provider_file_id")
-                        att["vnai_file_id"] = vnai_file_id
-                        att["vnai_provider_file_id"] = vnai_provider_file_id
-                        att["drive_file_id"] = vnai_file_id
-                except Exception as vex:
-                    print(f"[Post Attachment Upload Error]: {vex}")
+                    print(f"[Post Attachment Decode Error]: {ex}")
 
             att["drive_url"] = f"/api/docs/{doc_id}/download"
-            new_post.attachment_json = json.dumps(att)
+            att["drive_download_url"] = f"/api/docs/{doc_id}/download"
 
             existing_doc = db.query(DBDocument).filter(DBDocument.doc_id == doc_id).first()
             if not existing_doc:
+                fallback_b64 = "" if file_disk_path else file_b64
                 db.add(DBDocument(
                     doc_id=doc_id,
                     title=file_title,
-                    file_type=att.get("file_type", "pdf"),
+                    file_type=file_type,
                     file_size=att.get("file_size", "1.5 MB"),
                     mime_type=mime_type,
-                    file_base64=file_b64 if not vnai_file_id else "",
+                    file_base64=fallback_b64,
                     file_path=file_disk_path,
-                    vnai_file_id=vnai_file_id,
-                    vnai_provider_file_id=vnai_provider_file_id,
-                    drive_file_id=vnai_file_id,
+                    vnai_file_id=att.get("vnai_file_id"),
+                    vnai_provider_file_id=att.get("vnai_provider_file_id"),
+                    drive_file_id=att.get("drive_file_id"),
                     drive_url=f"/api/docs/{doc_id}/download",
                     drive_download_url=f"/api/docs/{doc_id}/download",
                     uploader_name=req.author_name,
@@ -3178,17 +4684,44 @@ async def create_post(req: CreatePostRequest):
                     room_id="forum"
                 ))
             else:
-                existing_doc.file_path = file_disk_path
+                if existing_doc.vnai_file_id:
+                    att["vnai_file_id"] = existing_doc.vnai_file_id
+                    att["vnai_provider_file_id"] = existing_doc.vnai_provider_file_id
+                    att["drive_file_id"] = existing_doc.vnai_file_id
+                if file_disk_path:
+                    existing_doc.file_path = file_disk_path
+                    existing_doc.file_base64 = ""
                 existing_doc.drive_url = f"/api/docs/{doc_id}/download"
                 existing_doc.drive_download_url = f"/api/docs/{doc_id}/download"
-                if vnai_file_id:
-                    existing_doc.vnai_file_id = vnai_file_id
-                    existing_doc.vnai_provider_file_id = vnai_provider_file_id
-                    existing_doc.drive_file_id = vnai_file_id
-                if file_b64 and not vnai_file_id:
-                    existing_doc.file_base64 = file_b64
+                if not existing_doc.room_id:
+                    existing_doc.room_id = "forum"
+                if req.subject and (not existing_doc.subject or existing_doc.subject == "Chuyên đề chung"):
+                    existing_doc.subject = req.subject
+
+            if file_disk_path or existing_doc:
+                att.pop("file_base64", None)
+            att.pop("_rawFile", None)
+            att.pop("local_preview_url", None)
+            new_post.attachment_json = json.dumps(att)
+
+            if file_disk_path and written_bytes > 0:
+                bg_upload_job = (
+                    doc_id,
+                    file_disk_path,
+                    file_title,
+                    mime_type,
+                    req.author_name or "",
+                    "forum",
+                    "Diễn đàn"
+                )
 
         db.commit()
+        cache_delete("docs:all")
+
+        if bg_upload_job:
+            background_tasks.add_task(bg_sync_doc_to_vnai_drive, *bg_upload_job)
+
+        post_att_obj = json.loads(new_post.attachment_json) if new_post.attachment_json else None
 
         # Broadcast realtime bài viết mới đến tất cả người dùng
         try:
@@ -3204,7 +4737,7 @@ async def create_post(req: CreatePostRequest):
                     "avatar": req.avatar or "",
                     "subject": req.subject or "Chuyên đề chung",
                     "content": req.content,
-                    "attachment": json.loads(new_post.attachment_json) if new_post.attachment_json else None,
+                    "attachment": post_att_obj,
                     "likes": [],
                     "comments": [],
                     "shares_count": 0,
@@ -3220,6 +4753,7 @@ async def create_post(req: CreatePostRequest):
             "id": post_id,
             "author_id": author_id,
             "authorId": author_id,
+            "attachment": post_att_obj,
             "created_at": to_iso_utc(new_post.created_at)
         }
     finally:
@@ -3258,12 +4792,13 @@ def add_comment_post(post_id: str, req: CommentPostRequest):
 
         comments = json.loads(post.comments_json or "[]")
         new_cmt = {
-            "id": f"cmt_{int(time.time()*1000)}",
+            "id": f"cmt_{int(time.time()*1000)}_{uuid4().hex[:6]}",
             "author_email": req.author_email.lower(),
             "author_name": req.author_name,
             "avatar": req.avatar or "",
             "content": req.content,
-            "time": "Vừa xong"
+            "time": "Vừa xong",
+            "created_at": to_iso_utc(datetime.utcnow())
         }
         comments.append(new_cmt)
         post.comments_json = json.dumps(comments)
@@ -3282,6 +4817,10 @@ async def share_post(post_id: str, req: SharePostRequest):
         if not post:
             raise HTTPException(status_code=404, detail="Bài viết không tồn tại.")
 
+        target_room = db.query(DBRoom).filter(DBRoom.id == target_room_id).first()
+        if not target_room:
+            raise HTTPException(status_code=404, detail="Nhóm chat đích không tồn tại.")
+
         # Tăng lượt chia sẻ
         post.shares_count = (post.shares_count or 0) + 1
 
@@ -3291,7 +4830,7 @@ async def share_post(post_id: str, req: SharePostRequest):
 
         snippet = (post.content[:140] + "...") if len(post.content) > 140 else post.content
         share_msg = DBMessage(
-            id=f"msg_{int(time.time()*1000)}",
+            id=f"msg_{int(time.time()*1000)}_{uuid4().hex[:6]}",
             room_id=target_room_id,
             sender_email=email,
             sender_name=uname,
@@ -3303,30 +4842,106 @@ async def share_post(post_id: str, req: SharePostRequest):
         db.add(share_msg)
         db.commit()
 
-        # Broadcast realtime tin nhắn chia sẻ vào phòng đích
+        # Broadcast realtime tin nhắn chia sẻ vào phòng đích & toàn bộ thành viên nhóm
         try:
-            await ws_manager.broadcast_to_room(target_room_id, {
-                "type": "new_message",
-                "room_id": target_room_id,
-                "message": {
-                    "id": share_msg.id,
+            room_members = json.loads(target_room.members_json or "[]")
+            target_member_emails = [m.get("email", "").strip().lower() for m in room_members if m.get("email")]
+            await ws_manager.broadcast_chat_message(
+                room_id=target_room_id,
+                room_type=target_room.type or "",
+                member_emails=target_member_emails,
+                data={
+                    "type": "new_message",
                     "room_id": target_room_id,
-                    "sender_email": email,
-                    "sender_name": uname,
-                    "sender_role": "Thành viên",
-                    "sender_avatar": user.avatar if user else "",
-                    "text": share_msg.text,
-                    "attachment": json.loads(post.attachment_json) if post.attachment_json else None,
-                    "reply_to": None,
-                    "is_pinned": False,
-                    "reactions": [],
-                    "created_at": to_iso_utc(share_msg.created_at)
+                    "message": {
+                        "id": share_msg.id,
+                        "room_id": target_room_id,
+                        "sender_email": email,
+                        "sender_name": uname,
+                        "sender_role": "Thành viên",
+                        "sender_avatar": user.avatar if user else "",
+                        "text": share_msg.text,
+                        "attachment": json.loads(post.attachment_json) if post.attachment_json else None,
+                        "reply_to": None,
+                        "is_pinned": False,
+                        "reactions": [],
+                        "created_at": to_iso_utc(share_msg.created_at)
+                    }
                 }
-            })
+            )
         except Exception as ws_ex:
             print(f"[WS Share Broadcast Error]: {ws_ex}")
 
         return {"status": "success", "shares_count": post.shares_count}
+    finally:
+        db.close()
+
+@app.put("/api/posts/{post_id}")
+@app.patch("/api/posts/{post_id}")
+async def update_post(post_id: str, req: UpdatePostRequest, request: Request):
+    db = SessionLocal()
+    try:
+        post = db.query(DBPost).filter(DBPost.id == post_id).first()
+        if not post:
+            raise HTTPException(status_code=404, detail="Không tìm thấy bài viết cần chỉnh sửa.")
+
+        auth_user = get_auth_user(request, db)
+        if not auth_user:
+            raise HTTPException(status_code=401, detail="Phiên làm việc hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.")
+
+        is_author = False
+        if auth_user.is_system_admin:
+            is_author = True
+        elif post.author_id and auth_user.id == post.author_id:
+            is_author = True
+        elif (post.author_email or "").strip().lower() == auth_user.email.lower():
+            is_author = True
+
+        if not is_author:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền chỉnh sửa bài viết này.")
+
+        if req.content is not None:
+            new_content = req.content.strip()
+            if not new_content and not post.attachment_json:
+                raise HTTPException(status_code=400, detail="Nội dung bài viết không được để trống.")
+            post.content = new_content
+
+        if req.subject is not None and req.subject.strip():
+            post.subject = req.subject.strip()
+
+        db.commit()
+
+        author_id = post.author_id
+        if not author_id and post.author_email:
+            u = db.query(DBUser).filter(DBUser.email == post.author_email.lower().strip()).first()
+            author_id = u.id if u else post.author_email
+
+        post_payload = {
+            "id": post.id,
+            "author_id": author_id,
+            "authorId": author_id,
+            "author_email": post.author_email,
+            "author_name": post.author_name,
+            "author_role_title": post.author_role_title,
+            "avatar": post.avatar,
+            "subject": post.subject,
+            "content": post.content,
+            "attachment": json.loads(post.attachment_json) if post.attachment_json else None,
+            "likes": json.loads(post.likes_json or "[]"),
+            "comments": json.loads(post.comments_json or "[]"),
+            "shares_count": post.shares_count or 0,
+            "created_at": to_iso_utc(post.created_at)
+        }
+
+        try:
+            await ws_manager.broadcast_to_all({
+                "type": "post_updated",
+                "post": post_payload
+            })
+        except Exception as ws_ex:
+            print(f"[WS Update Post Broadcast Error]: {ws_ex}")
+
+        return {"status": "success", "post": post_payload}
     finally:
         db.close()
 
@@ -3335,74 +4950,53 @@ async def share_post(post_id: str, req: SharePostRequest):
 async def delete_post(
     post_id: str,
     request: Request,
+    background_tasks: BackgroundTasks,
     user_id: Optional[str] = Query(None),
     author_id: Optional[str] = Query(None),
     user_email: Optional[str] = Query(None)
 ):
     db = SessionLocal()
     try:
-        current_user = get_auth_user(request, db)
-        req_uid = (current_user.id if current_user else (user_id or author_id or "")).strip()
-        email = (current_user.email if current_user else (user_email or "")).strip().lower()
-
-        if not req_uid and not email:
-            raise HTTPException(status_code=400, detail="Thiếu thông tin người dùng yêu cầu xóa bài (user_id hoặc user_email).")
-
         post = db.query(DBPost).filter(DBPost.id == post_id).first()
         if not post:
             raise HTTPException(status_code=404, detail="Không tìm thấy bài viết cần xóa.")
 
-        is_admin = current_user.is_system_admin if current_user else bool(
-            db.query(DBUser).filter(DBUser.email == email, DBUser.is_system_admin == True).first()
-        )
+        # Kiểm tra quyền sở hữu bài viết qua Bearer Token (Vá Lỗ hổng 4: BOLA / IDOR)
+        auth_user = get_auth_user(request, db)
+        if not auth_user:
+            raise HTTPException(status_code=401, detail="Phiên làm việc hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.")
 
-        # Kiểm tra quyền sở hữu bài viết:
-        # 1. Quản trị viên hệ thống
         is_author = False
-        if is_admin:
+        if auth_user.is_system_admin:
             is_author = True
-        # 2. So khớp ID người dùng với post.author_id
-        elif req_uid and post.author_id and req_uid == post.author_id:
+        elif post.author_id and auth_user.id == post.author_id:
             is_author = True
-        elif req_uid:
-            # Tra cứu nếu bài viết cũ chưa có author_id
-            u_check = db.query(DBUser).filter(DBUser.id == req_uid).first()
-            if u_check and u_check.email.lower() == (post.author_email or "").strip().lower():
-                is_author = True
-                if not post.author_id:
-                    post.author_id = u_check.id
-
-        # 3. So khớp email nếu không truyền user_id
-        if not is_author and email and (post.author_email or "").strip().lower() == email:
+        elif (post.author_email or "").strip().lower() == auth_user.email.lower():
             is_author = True
 
         if not is_author:
-            raise HTTPException(status_code=403, detail="Bạn không có quyền xóa bài viết này")
+            raise HTTPException(status_code=403, detail="Bạn không có quyền xóa bài viết này.")
 
-        # Xóa các tệp đính kèm gắn với bài viết trên server và Google Drive
+        # Xóa các tệp đính kèm gắn với bài viết (chỉ xóa DBDocument/file khi không còn tin nhắn/bài khác tham chiếu)
         if post.attachment_json:
             try:
                 att = json.loads(post.attachment_json)
                 doc_id = att.get("doc_id")
                 if doc_id:
-                    doc = db.query(DBDocument).filter(DBDocument.doc_id == doc_id).first()
-                    if doc:
-                        if doc.file_path and os.path.exists(doc.file_path):
-                            try:
-                                os.remove(doc.file_path)
-                            except Exception:
-                                pass
-                        delete_file_from_drive(
-                            file_id=doc.drive_file_id,
-                            doc_id=doc_id,
-                            file_name=att.get("title")
-                        )
-                        db.delete(doc)
+                    _cleanup_unreferenced_doc(
+                        db,
+                        doc_id,
+                        background_tasks=background_tasks,
+                        exclude_post_ids={post.id},
+                        fallback_title=att.get("title"),
+                        fallback_file_id=att.get("file_id"),
+                    )
             except Exception as ex:
                 print(f"[Delete post attachment cleanup err] {ex}")
 
         db.delete(post)
         db.commit()
+        cache_delete("docs:all")
 
         # Broadcast realtime sự kiện xóa bài viết đến tất cả client
         try:
@@ -3448,40 +5042,139 @@ def list_documents(subject: Optional[str] = None, search: Optional[str] = None):
     finally:
         db.close()
 
-@app.post("/api/docs")
-def save_document(doc: DocumentCreate):
+@app.post("/api/docs/upload")
+async def upload_document_multipart(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    doc_id: Optional[str] = Form(None),
+    title: Optional[str] = Form(None),
+    file_type: Optional[str] = Form(None),
+    file_size: Optional[str] = Form(None),
+    mime_type: Optional[str] = Form(None),
+    subject: Optional[str] = Form("Chuyên đề chung"),
+    room_id: Optional[str] = Form(None),
+    uploader_name: Optional[str] = Form("Thành viên"),
+    uploader_email: Optional[str] = Form(""),
+):
+    """
+    Endpoint upload nhị phân thuần (multipart/form-data) không qua Base64.
+    Lưu ngay xuống uploads/, ghi SQLite và trả HTTP response tức thì,
+    đồng thời đẩy ngầm lên drive.vn-ai.cloud qua BackgroundTasks.
+    """
+    final_doc_id = (doc_id or "").strip() or f"doc_{int(time.time()*1000)}_{uuid4().hex[:6]}"
+    final_title = (title or "").strip() or (file.filename or f"file_{int(time.time())}")
+    final_mime = (mime_type or "").strip() or file.content_type or "application/octet-stream"
+    final_type = _infer_file_type(final_title, final_mime, file_type)
+    final_subject = (subject or "").strip() or "Chuyên đề chung"
+    final_uploader_name = (uploader_name or "").strip() or "Thành viên"
+    final_uploader_email = (uploader_email or "").strip().lower()
+
+    file_disk_path = _safe_upload_path(final_doc_id, final_title)
+    total_bytes = await _save_upload_file_to_disk(file, file_disk_path)
+    final_size = (file_size or "").strip() or _format_file_size(total_bytes)
+    dl_url = f"/api/docs/{final_doc_id}/download"
+
     db = SessionLocal()
     try:
-        vnai_file_id = None
-        vnai_provider_file_id = None
-        file_bytes = b""
-        file_b64 = doc.file_base64 or ""
+        existing = db.query(DBDocument).filter(DBDocument.doc_id == final_doc_id).first()
+        if existing:
+            existing.title = final_title
+            existing.file_type = final_type
+            existing.file_size = final_size
+            existing.mime_type = final_mime
+            existing.file_base64 = ""
+            existing.file_path = file_disk_path
+            existing.drive_url = dl_url
+            existing.drive_download_url = dl_url
+            existing.uploader_name = final_uploader_name
+            existing.uploader_email = final_uploader_email
+            existing.subject = final_subject
+            if room_id:
+                existing.room_id = room_id
+        else:
+            db.add(DBDocument(
+                doc_id=final_doc_id,
+                title=final_title,
+                file_type=final_type,
+                file_size=final_size,
+                mime_type=final_mime,
+                file_base64="",
+                file_path=file_disk_path,
+                drive_url=dl_url,
+                drive_download_url=dl_url,
+                uploader_name=final_uploader_name,
+                uploader_email=final_uploader_email,
+                subject=final_subject,
+                room_id=room_id
+            ))
+        db.commit()
+        cache_delete("docs:all")
+    finally:
+        db.close()
 
-        if file_b64 and "," in file_b64:
+    if total_bytes > 0:
+        background_tasks.add_task(
+            bg_sync_doc_to_vnai_drive,
+            final_doc_id,
+            file_disk_path,
+            final_title,
+            final_mime,
+            final_uploader_name,
+            room_id or ""
+        )
+
+    return {
+        "status": "success",
+        "doc_id": final_doc_id,
+        "title": final_title,
+        "file_type": final_type,
+        "file_size": final_size,
+        "size_bytes": total_bytes,
+        "mime_type": final_mime,
+        "drive_url": dl_url,
+        "drive_download_url": dl_url,
+        "storage": "local_pending_cloud"
+    }
+
+
+@app.post("/api/docs")
+async def save_document(request: Request, background_tasks: BackgroundTasks):
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        maybe_file = form.get("file")
+        if not (hasattr(maybe_file, "read") and getattr(maybe_file, "filename", None)):
+            raise HTTPException(status_code=400, detail="Thiếu tệp 'file' trong multipart/form-data.")
+        return await upload_document_multipart(
+            background_tasks=background_tasks,
+            file=maybe_file,
+            doc_id=form.get("doc_id"),
+            title=form.get("title"),
+            file_type=form.get("file_type"),
+            file_size=form.get("file_size"),
+            mime_type=form.get("mime_type"),
+            subject=form.get("subject") or "Chuyên đề chung",
+            room_id=form.get("room_id"),
+            uploader_name=form.get("uploader_name") or "Thành viên",
+            uploader_email=form.get("uploader_email") or ""
+        )
+
+    body_json = await request.json()
+    doc = DocumentCreate(**body_json)
+    db = SessionLocal()
+    try:
+        file_b64 = doc.file_base64 or ""
+        file_disk_path = ""
+        written_bytes = 0
+
+        if file_b64:
             try:
-                clean_b64 = file_b64.split(",", 1)[1]
-                file_bytes = base64.b64decode(clean_b64)
+                file_disk_path, written_bytes = _decode_base64_to_disk(doc.doc_id, doc.title, file_b64)
             except Exception as ex:
                 print(f"[Doc Decode Error]: {ex}")
-        elif file_b64:
-            try:
-                file_bytes = base64.b64decode(file_b64)
-            except Exception:
-                pass
 
-        if file_bytes:
-            try:
-                vnai_res = upload_to_vnai_drive(
-                    file_bytes=file_bytes,
-                    filename=doc.title,
-                    mime_type=doc.mime_type or "application/pdf"
-                )
-                if vnai_res:
-                    vnai_file_id = vnai_res.get("file_id")
-                    vnai_provider_file_id = vnai_res.get("provider_file_id")
-                    file_b64 = ""  # Giải phóng chuỗi base64 trong CSDL
-            except Exception as vex:
-                print(f"[Doc Vault Upload Error]: {vex}")
+        dl_url = f"/api/docs/{doc.doc_id}/download"
+        fallback_b64 = "" if file_disk_path else file_b64
 
         existing = db.query(DBDocument).filter(DBDocument.doc_id == doc.doc_id).first()
         if existing:
@@ -3489,17 +5182,16 @@ def save_document(doc: DocumentCreate):
             existing.file_type = doc.file_type
             existing.file_size = doc.file_size
             existing.mime_type = doc.mime_type
-            if file_b64:
-                existing.file_base64 = file_b64
-            if vnai_file_id:
-                existing.vnai_file_id = vnai_file_id
-                existing.vnai_provider_file_id = vnai_provider_file_id
-                existing.drive_file_id = vnai_file_id
-                existing.drive_url = f"/api/docs/{doc.doc_id}/download"
-                existing.file_base64 = ""
+            existing.file_base64 = fallback_b64
+            if file_disk_path:
+                existing.file_path = file_disk_path
+            existing.drive_url = dl_url
+            existing.drive_download_url = dl_url
             existing.uploader_name = doc.uploader_name
             existing.uploader_email = doc.uploader_email
             existing.subject = doc.subject or "Chuyên đề chung"
+            if doc.room_id:
+                existing.room_id = doc.room_id
         else:
             db.add(DBDocument(
                 doc_id=doc.doc_id,
@@ -3507,11 +5199,10 @@ def save_document(doc: DocumentCreate):
                 file_type=doc.file_type,
                 file_size=doc.file_size,
                 mime_type=doc.mime_type,
-                file_base64=file_b64,
-                vnai_file_id=vnai_file_id,
-                vnai_provider_file_id=vnai_provider_file_id,
-                drive_file_id=vnai_file_id,
-                drive_url=f"/api/docs/{doc.doc_id}/download" if vnai_file_id else None,
+                file_base64=fallback_b64,
+                file_path=file_disk_path,
+                drive_url=dl_url,
+                drive_download_url=dl_url,
                 uploader_name=doc.uploader_name,
                 uploader_email=doc.uploader_email,
                 subject=doc.subject or "Chuyên đề chung",
@@ -3519,7 +5210,19 @@ def save_document(doc: DocumentCreate):
             ))
         db.commit()
         cache_delete("docs:all")
-        return {"status": "success", "doc_id": doc.doc_id}
+
+        if file_disk_path and written_bytes > 0:
+            background_tasks.add_task(
+                bg_sync_doc_to_vnai_drive,
+                doc.doc_id,
+                file_disk_path,
+                doc.title,
+                doc.mime_type or "application/pdf",
+                doc.uploader_name or "",
+                doc.room_id or ""
+            )
+
+        return {"status": "success", "doc_id": doc.doc_id, "drive_url": dl_url}
     finally:
         db.close()
 
@@ -3541,42 +5244,50 @@ def get_document(doc_id: str):
             "uploader_name": doc.uploader_name,
             "uploader_email": doc.uploader_email,
             "subject": doc.subject,
-            "created_at": doc.created_at.isoformat()
+            "created_at": to_iso_utc(doc.created_at)
         }
     finally:
         db.close()
 
 @app.delete("/api/docs/{doc_id}")
-def delete_document(doc_id: str, request: Request, user_email: Optional[str] = None):
+async def delete_document(doc_id: str, request: Request, background_tasks: BackgroundTasks, user_email: Optional[str] = None):
     db = SessionLocal()
     try:
         doc = db.query(DBDocument).filter(DBDocument.doc_id == doc_id).first()
         if not doc:
             raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu cần xóa.")
 
-        current_user = get_auth_user(request, db)
-        req_email = (current_user.email if current_user else (user_email or "")).strip().lower()
-        if not req_email:
-            raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để thực hiện xóa tài liệu.")
+        # Kiểm tra quyền sở hữu qua Bearer Token (Vá Lỗ hổng 4: BOLA / IDOR)
+        auth_user = get_auth_user(request, db)
+        if not auth_user:
+            raise HTTPException(status_code=401, detail="Phiên làm việc hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.")
 
-        is_admin = current_user.is_system_admin if current_user else bool(
-            db.query(DBUser).filter(DBUser.email == req_email, DBUser.is_system_admin == True).first()
-        )
-        is_uploader = bool(doc.uploader_email and doc.uploader_email.strip().lower() == req_email)
+        is_allowed = False
+        if auth_user.is_system_admin:
+            is_allowed = True
+        elif doc.uploader_email and auth_user.email.lower() == doc.uploader_email.lower():
+            is_allowed = True
+        elif doc.room_id:
+            room = db.query(DBRoom).filter(DBRoom.id == doc.room_id).first()
+            if room:
+                members = json.loads(room.members_json or "[]")
+                is_allowed = any(m.get("role") == "leader" and m.get("email", "").lower() == auth_user.email.lower() for m in members)
 
-        if not is_uploader and not is_admin:
-            raise HTTPException(status_code=403, detail="Chỉ người tải lên hoặc Quản trị viên mới có quyền xóa tài liệu này.")
-
+        if not is_allowed:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền xóa tài liệu này.")
         if doc.file_path and os.path.exists(doc.file_path):
             try:
                 os.remove(doc.file_path)
             except Exception:
                 pass
-        delete_file_from_drive(file_id=doc.drive_file_id, doc_id=doc_id, file_name=doc.title)
+        vnai_id = doc.vnai_file_id or doc.drive_file_id
+        if vnai_id:
+            background_tasks.add_task(delete_from_vnai_drive_async, vnai_id, doc.vnai_provider_file_id)
+        background_tasks.add_task(delete_file_from_drive, doc.drive_file_id, doc_id, doc.title)
         db.delete(doc)
         db.commit()
         cache_delete("docs:all")
-        return {"status": "success", "message": "Đã xóa tài liệu khỏi hệ thống và Google Drive thành công."}
+        return {"status": "success", "message": "Đã xóa tài liệu khỏi hệ thống và Cloud Drive thành công."}
     finally:
         db.close()
 
@@ -3667,6 +5378,8 @@ def sync_all_existing_files_to_edushare():
                 if doc.file_path:
                     cand_paths.append(doc.file_path)
                     cand_paths.append(os.path.join("uploads", os.path.basename(doc.file_path)))
+                cand_paths.append(_safe_upload_path(doc.doc_id, doc.title))
+                cand_paths.append(os.path.join("uploads", f"{doc.doc_id}_{doc.title}"))
                 cand_paths.append(os.path.join("uploads", f"doc_{doc.doc_id}_{doc.title}"))
                 cand_paths.append(os.path.join("uploads", doc.title))
 
@@ -3720,14 +5433,26 @@ def sync_all_existing_files_to_edushare():
     finally:
         db.close()
 
-    # Quét thêm các file lẻ còn sót lại trong thư mục uploads/
+    # Quét thêm các file lẻ mồ côi thực sự trong uploads/ (bỏ qua file đang thuộc về DBDocument chưa đồng bộ)
     try:
         if os.path.exists("uploads"):
+            db_check = SessionLocal()
+            try:
+                active_doc_prefixes = {
+                    f"{d.doc_id}_"
+                    for d in db_check.query(DBDocument.doc_id, DBDocument.vnai_file_id).all()
+                    if d.doc_id and not d.vnai_file_id
+                }
+            finally:
+                db_check.close()
+
             for fname in os.listdir("uploads"):
                 fpath = os.path.join("uploads", fname)
                 if os.path.isfile(fpath):
-                    # Bỏ qua các file nhị phân thực thi hệ thống hoặc file rỗng
+                    # Bỏ qua các file nhị phân thực thi hệ thống hoặc file thuộc DBDocument chưa sync
                     if fname.lower().endswith((".exe", ".dll", ".so")):
+                        continue
+                    if any(fname.startswith(pref) for pref in active_doc_prefixes):
                         continue
                     try:
                         with open(fpath, "rb") as f_in:
@@ -3878,53 +5603,73 @@ def reseed_database():
 
 # ==================== PHỤC VỤ WEB FRONTEND TĨNH ====================
 STATIC_DIR = os.path.dirname(os.path.abspath(__file__))
+REACT_DIST_DIR = os.path.join(STATIC_DIR, "frontend", "dist")
+USE_REACT_UI = os.path.isdir(REACT_DIST_DIR) and os.path.isfile(os.path.join(REACT_DIST_DIR, "index.html"))
 
-ALLOWED_STATIC_EXTENSIONS = {
-    ".html", ".htm", ".js", ".css", ".png", ".jpg", ".jpeg",
-    ".gif", ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf",
-    ".eot", ".mp3", ".mp4", ".pdf", ".json"
-}
-
-class SecureStaticFiles(StaticFiles):
-    """
-    StaticFiles có lớp bảo vệ nghiêm ngặt:
-    - Chỉ cho phép các định dạng web tĩnh chuẩn (.html, .js, .css, ảnh, font).
-    - Chặn hoàn toàn file mã nguồn (.py), cơ sở dữ liệu (.db, .sqlite), file ẩn (.env, .git), file cấu hình (.yml).
-    - Ngăn chặn triệt để lỗ hổng rò rỉ dữ liệu nhạy cảm.
-    """
-    async def get_response(self, path: str, scope):
-        clean_path = path.lower().replace("\\", "/").strip("/")
-        ext = os.path.splitext(clean_path)[1]
-
-        # Ngăn chặn truy cập các file/thư mục ẩn, hoặc file không thuộc whitelist định dạng web tĩnh
-        if (
-            any(part.startswith(".") for part in clean_path.split("/"))
-            or (ext and ext not in ALLOWED_STATIC_EXTENSIONS)
-            or not ext
-        ):
-            raise HTTPException(status_code=404, detail="Not Found")
-
-        return await super().get_response(path, scope)
+def _frontend_index() -> str:
+    if USE_REACT_UI:
+        return os.path.join(REACT_DIST_DIR, "index.html")
+    return os.path.join(STATIC_DIR, "index.html")
 
 @app.get("/")
 def serve_index():
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return FileResponse(_frontend_index())
 
 @app.get("/index.html")
 def serve_index_html():
+    return FileResponse(_frontend_index())
+
+@app.get("/legacy")
+@app.get("/legacy/")
+def serve_legacy_ui():
+    """Giao diện vanilla cũ (dự phòng)."""
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 @app.get("/feed")
 def serve_feed():
     """Phục vụ trang Bảng tin Diễn Đàn & hỗ trợ Deep Linking (?postId=...)"""
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return FileResponse(_frontend_index())
 
 @app.get("/posts/{post_id}")
 def serve_post_deep_link(post_id: str):
     """Phục vụ Deep Linking trực tiếp tới bài viết cụ thể trên Diễn Đàn (/posts/123)"""
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return FileResponse(_frontend_index())
 
-app.mount("/", SecureStaticFiles(directory=STATIC_DIR, html=False), name="static")
+SAFE_STATIC_EXTENSIONS = {
+    ".html", ".htm", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg",
+    ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".eot",
+    ".mp3", ".mp4", ".pdf", ".json", ".map", ".txt"
+}
+
+class SecureStaticFiles(StaticFiles):
+    """
+    Lớp StaticFiles bảo mật (Vá Lỗ hổng 2: Chặn rò rỉ CSDL SQLite, file cấu hình và mã nguồn)
+    Chỉ cho phép phục vụ các định dạng web tĩnh an toàn trong whitelist.
+    """
+    async def get_response(self, path: str, scope):
+        clean_p = path.replace("\\", "/").lower()
+        base_name = os.path.basename(clean_p)
+        ext = os.path.splitext(base_name)[1]
+
+        if base_name.startswith(".") or "/." in clean_p or ext in FORBIDDEN_EXTENSIONS:
+            raise HTTPException(status_code=404, detail="Tài nguyên không tồn tại hoặc đã bị khóa bảo mật.")
+
+        # Bắt buộc tệp phải có đuôi mở rộng và nằm trong whitelist cho phép
+        if not ext or ext not in SAFE_STATIC_EXTENSIONS:
+            raise HTTPException(status_code=404, detail="Định dạng tệp không được phép truy cập trực tiếp.")
+
+        return await super().get_response(path, scope)
+
+# React assets (/assets/*) + vẫn giữ static gốc cho /legacy (app.js, style.css...)
+if USE_REACT_UI:
+    react_assets = os.path.join(REACT_DIST_DIR, "assets")
+    if os.path.isdir(react_assets):
+        app.mount("/assets", SecureStaticFiles(directory=react_assets), name="react-assets")
+    print(f"[*] Frontend React UI: {REACT_DIST_DIR}")
+else:
+    print("[*] Frontend vanilla UI (chưa có frontend/dist — chạy: cd frontend && npm run build)")
+
+app.mount("/", SecureStaticFiles(directory=STATIC_DIR, html=True), name="static")
 
 @app.on_event("startup")
 def on_startup():
